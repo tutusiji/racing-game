@@ -1,0 +1,67 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: race-index-html
+          path: dist/index.html
+          if-no-files-found: error
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+      - name: Build sync server
+        working-directory: sync-server
+        run: |
+          go mod tidy
+          CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o race-sync-go .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: race-sync-go
+          path: sync-server/race-sync-go
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      RACE_SSH_KEY: ${{ secrets.RACE_SSH_KEY }}
+      RACE_HOST: ${{ secrets.RACE_HOST }}
+      RACE_USER: ${{ secrets.RACE_USER }}
+    steps:
+      - uses: actions/download-artifact@v4
+        if: ${{ env.RACE_SSH_KEY != '' }}
+        with:
+          name: race-index-html
+          path: dist
+      - uses: actions/download-artifact@v4
+        if: ${{ env.RACE_SSH_KEY != '' }}
+        with:
+          name: race-sync-go
+          path: sync-server
+      - name: Publish frontend and restart sync server
+        if: ${{ env.RACE_SSH_KEY != '' }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$RACE_SSH_KEY" > ~/.ssh/race_key
+          chmod 600 ~/.ssh/race_key
+          scp -i ~/.ssh/race_key -o StrictHostKeyChecking=accept-new dist/index.html "$RACE_USER@$RACE_HOST:/opt/race-sync/www/index.html"
+          scp -i ~/.ssh/race_key -o StrictHostKeyChecking=accept-new sync-server/race-sync-go "$RACE_USER@$RACE_HOST:/opt/race-sync/race-sync-go.new"
+          ssh -i ~/.ssh/race_key -o StrictHostKeyChecking=accept-new "$RACE_USER@$RACE_HOST" 'chmod 644 /opt/race-sync/www/index.html && chmod +x /opt/race-sync/race-sync-go.new && mv /opt/race-sync/race-sync-go.new /opt/race-sync/race-sync-go && WT_PORT=8443 pm2 restart race-sync --update-env'
