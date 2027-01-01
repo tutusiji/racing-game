@@ -1302,7 +1302,7 @@ export function App() {
                   ? `2D 兜底 · ${hud.fps} FPS`
                   : `${hud?.fps ?? 0} FPS · ${hud?.drawCalls ?? 0} DC · ${((hud?.triangles ?? 0) / 1000).toFixed(0)}k 面`}
                 {hud?.mode === "3d"
-                  ? ` · 画质${QUALITY_TIERS[hud.quality].label} ${hud.pixelRatio}x · MSAA${hud.msaa ? "开" : "关"}${hud.shadowMap > 0 ? ` · 阴影${hud.shadowMap}` : ""}`
+                  ? ` · ${hud.backend === "webgpu" ? "WebGPU" : "WebGL"} · 画质${QUALITY_TIERS[hud.quality].label} ${hud.pixelRatio}x · MSAA${hud.msaa ? "开" : "关"}${hud.shadowMap > 0 ? ` · 阴影${hud.shadowMap}` : ""}`
                   : ""}
               </p>
             </div>
@@ -1418,7 +1418,7 @@ export function App() {
               </div>
               {hud?.mode === "3d" && (
                 <p className="race-num mt-0.5 hidden font-mono text-[10px] leading-relaxed whitespace-nowrap text-white/42 sm:block">
-                  画质{QUALITY_TIERS[hud.quality].label} · {hud.pixelRatio}x · MSAA{hud.msaa ? "开" : "关"}
+                  {hud.backend === "webgpu" ? "WebGPU" : "WebGL"} · 画质{QUALITY_TIERS[hud.quality].label} · {hud.pixelRatio}x · MSAA{hud.msaa ? "开" : "关"}
                   {hud.shadowMap > 0 ? ` · 阴影${hud.shadowMap}` : ""}
                 </p>
               )}
@@ -1530,10 +1530,10 @@ export function App() {
         <div className="race-glass race-panel-in absolute top-[34%] left-1/2 z-30 w-[min(90vw,360px)] -translate-x-1/2 rounded-xl px-3.5 py-3 text-center">
           <p className="flex items-center justify-center gap-2 text-sm font-black">
             <Icon name="alert" className="h-5 w-5 text-[#ffc93c]" />
-            WebGL 不可用，已切换 2D 俯视模式
+            WebGPU / WebGL 不可用，已切换 2D 俯视模式
           </p>
           <p className="mt-1.5 text-xs leading-relaxed break-words text-white/62">
-            {hud.diagnostic || "浏览器没有给出 WebGL 上下文"}。关掉其他 3D 页面后可重试。
+            {hud.diagnostic || "浏览器没有给出 GPU 上下文"}。关掉其他 3D 页面后可重试。
           </p>
           <button
             type="button"
@@ -2670,7 +2670,7 @@ export function App() {
             </ul>
             <div className="mt-2 space-y-1 rounded-xl border border-white/8 bg-black/18 p-2.5 text-[11px] leading-relaxed text-white/58">
               <p>撞到其他车会互相弹开，草地会减速。</p>
-              <p>画质在选车面板切换（流畅 / 均衡 / 精致），帧率持续偏低会自动降一档。</p>
+              <p>画质在选车面板切换（流畅 / 均衡 / 精致），帧率持续偏低会自动降一档。渲染优先 WebGPU，浏览器不支持时自动切 WebGL，状态栏会标明当前后端。</p>
             </div>
             <button
               type="button"

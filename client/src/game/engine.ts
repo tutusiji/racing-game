@@ -1,12 +1,17 @@
 // Game engine: arcade car physics, AI pace cars, remote-player
 // interpolation, race state (countdown / laps / checkpoints / finish),
 // chase camera, synthesized audio, and a 2D top-down fallback renderer
-// used when WebGL context creation fails after tiered retries.
+// used when no GPU backend can be created after tiered retries.
 //
-// Logical state (self / AI / remotes) is renderer-agnostic; three.js
-// visuals are attached only when a WebGL context exists.
+// Rendering is WebGPU-first (Chrome is the primary target): three.js
+// WebGPURenderer picks the WebGPU backend when the browser offers an
+// adapter and falls back to its WebGL2 backend automatically when it
+// does not. A mid-game device loss rebuilds on WebGL. Logical state
+// (self / AI / remotes) is renderer-agnostic; three.js visuals are
+// attached only when a GPU backend exists.
 
 import * as THREE from "three";
+import { WebGPURenderer } from "three/webgpu";
 import {
   AI_DRIVERS,
   OBSTACLES,
@@ -112,6 +117,10 @@ export interface HudState {
   pixelRatio: number;
   msaa: boolean;
   shadowMap: number;
+  /** GPU backend actually in use: WebGPU when Chrome offers an adapter,
+      WebGL when it does not (or after a device-loss rebuild). Null in
+      the 2D fallback / while loading. */
+  backend: "webgpu" | "webgl" | null;
 }
 
 /** Render quality tiers. Antialiasing is a context-creation attribute, so
@@ -139,6 +148,15 @@ export const QUALITY_TIERS: Record<QualityTier, QualitySpec> = {
 };
 
 export const QUALITY_ORDER: QualityTier[] = ["smooth", "balanced", "fine"];
+
+/** A renderer that finished async initialization, with the backend it
+    actually got (WebGPU, or WebGL when the browser has no adapter). */
+interface MadeRenderer {
+  renderer: WebGPURenderer;
+  canvas: HTMLCanvasElement;
+  msaa: boolean;
+  backend: "webgpu" | "webgl";
+}
 
 function loadQuality(): QualityTier {
   try {
@@ -277,8 +295,15 @@ export class Game {
   private fpsGraceUntil = 0;
   private lowFpsSince = 0;
 
-  // three.js
-  private renderer: THREE.WebGLRenderer | null = null;
+  // three.js (WebGPU-first; backend reports what actually initialized)
+  private renderer: WebGPURenderer | null = null;
+  private backend: "webgpu" | "webgl" | null = null;
+  /** Sticky after a WebGPU device loss: rebuilds stay on WebGL. */
+  private forceWebGL = false;
+  /** Monotonic token so overlapping async renderer rebuilds (quality
+      switch vs device loss) resolve latest-wins. */
+  private rendererSwapSeq = 0;
+  private rendererRebuilding = false;
   private scene: THREE.Scene | null = null;
   private camera: THREE.PerspectiveCamera | null = null;
   private world: World | null = null;
@@ -456,8 +481,9 @@ export class Game {
         // than leaving a blank page.
         console.error("3D scene setup failed, using 2D fallback", err);
         this.diagnostic = err instanceof Error ? err.message : String(err);
-        this.renderer?.dispose();
+        void this.renderer?.dispose().catch(() => undefined);
         this.renderer = null;
+        this.backend = null;
         this.scene = null;
         this.canvas?.remove();
         this.setup2d();
@@ -496,7 +522,7 @@ export class Game {
     this.disposed = true;
     cancelAnimationFrame(this.raf);
     this.resizeObserver?.disconnect();
-    this.renderer?.dispose();
+    void this.renderer?.dispose().catch(() => undefined);
     this.canvas?.remove();
     void this.audio?.close().catch(() => undefined);
   }
@@ -797,7 +823,7 @@ export class Game {
       this.mode = "3d";
       this.cb.onToast("3D 已恢复");
     } else {
-      this.cb.onToast("WebGL 仍不可用，继续 2D 模式");
+      this.cb.onToast("GPU 仍不可用，继续 2D 模式");
     }
     this.cb.onHud(this.hudState(performance.now()));
   }
@@ -1026,35 +1052,41 @@ export class Game {
     return this.quality;
   }
 
-  /** Switch quality tier, effective immediately. Crossing the MSAA
-      boundary rebuilds the WebGL renderer around the same scene, camera
-      and game state; three.js re-uploads geometry/textures to the new
-      context on the next frame. */
+  /** Switch quality tier. Crossing the MSAA boundary rebuilds the
+      renderer around the same scene, camera and game state (MSAA is a
+      creation-time setting on both backends); initialization is async,
+      so the old renderer keeps drawing until the new one is ready and
+      then they swap. three.js re-uploads geometry/textures to the new
+      backend on the next frame. */
   setQuality(tier: QualityTier, opts?: { auto?: boolean }): void {
-    if (tier === this.quality && this.mode === "3d") {
+    if (tier === this.quality && this.mode === "3d" && !this.rendererRebuilding) {
       this.applySize();
       return;
     }
     const spec = QUALITY_TIERS[tier];
     if (this.mode === "3d" && this.renderer && spec.antialias !== this.msaaOn) {
-      const made = this.createRenderer(spec.antialias);
-      if (!made) {
-        this.cb.onToast("画质切换失败，继续使用当前画质");
-        return;
-      }
-      const oldRenderer = this.renderer;
-      const oldCanvas = this.canvas;
-      this.renderer = made.renderer;
-      this.canvas = made.canvas;
-      this.msaaOn = made.msaa;
-      this.container.appendChild(made.canvas);
-      this.attachDrag(made.canvas);
-      oldCanvas?.remove();
-      oldRenderer.dispose();
-      oldRenderer.forceContextLoss();
-      setMaxAnisotropy(made.renderer.capabilities.getMaxAnisotropy());
-      this.applyAnisotropyToScene();
+      const seq = ++this.rendererSwapSeq;
+      this.rendererRebuilding = true;
+      void (async () => {
+        const made = await this.createRenderer(spec.antialias);
+        if (this.disposed || seq !== this.rendererSwapSeq) {
+          if (made) void made.renderer.dispose().catch(() => undefined);
+          return;
+        }
+        this.rendererRebuilding = false;
+        if (!made) {
+          this.cb.onToast("画质切换失败，继续使用当前画质");
+          return;
+        }
+        this.swapRenderer(made);
+        this.finishQualitySwitch(tier, opts);
+      })();
+      return;
     }
+    this.finishQualitySwitch(tier, opts);
+  }
+
+  private finishQualitySwitch(tier: QualityTier, opts?: { auto?: boolean }): void {
     this.quality = tier;
     try {
       localStorage.setItem("race-quality", tier);
@@ -1067,8 +1099,32 @@ export class Game {
     this.applySize();
     this.cb.onHud(this.hudState(performance.now()));
     if (opts?.auto) {
-      this.cb.onToast(`帧率偏低，已自动降到「${spec.label}」画质，可在选车界面改回`);
+      this.cb.onToast(
+        `帧率偏低，已自动降到「${QUALITY_TIERS[tier].label}」画质，可在选车界面改回`,
+      );
     }
+  }
+
+  /** Install a freshly initialized renderer in place of the current one
+      (quality rebuild / device-loss recovery). The old canvas leaves
+      the DOM only after the new one is in, so there is no blank frame. */
+  private swapRenderer(made: MadeRenderer): void {
+    const oldRenderer = this.renderer;
+    const oldCanvas = this.canvas;
+    this.renderer = made.renderer;
+    this.canvas = made.canvas;
+    this.msaaOn = made.msaa;
+    this.backend = made.backend;
+    this.container.appendChild(made.canvas);
+    this.attachDrag(made.canvas);
+    oldCanvas?.remove();
+    if (oldRenderer && oldRenderer !== made.renderer) {
+      void oldRenderer.dispose().catch(() => undefined);
+    }
+    setMaxAnisotropy(made.renderer.getMaxAnisotropy());
+    this.applyAnisotropyToScene();
+    this.applyQuality();
+    this.applySize();
   }
 
   /** Apply tier settings that don't need a new context: shadow map on/off
@@ -1101,7 +1157,7 @@ export class Game {
 
   private applyAnisotropyToScene(): void {
     if (!this.renderer || !this.scene) return;
-    const max = this.renderer.capabilities.getMaxAnisotropy();
+    const max = this.renderer.getMaxAnisotropy();
     this.scene.traverse((node) => {
       if (node instanceof THREE.Mesh || node instanceof THREE.Sprite) {
         const mats = Array.isArray(node.material) ? node.material : [node.material];
@@ -1118,7 +1174,7 @@ export class Game {
 
   /** Sustained <30 FPS outside the garage drops one tier (never raises). */
   private maybeAutoDegrade(now: number): void {
-    if (this.mode !== "3d" || this.preview || this.quality === "smooth") {
+    if (this.mode !== "3d" || this.preview || this.quality === "smooth" || this.rendererRebuilding) {
       this.lowFpsSince = 0;
       return;
     }
@@ -1157,61 +1213,124 @@ export class Game {
   }
 
   /**
-   * One synchronous round of WebGL context attempts for the wanted MSAA
-   * setting: high-performance GPU -> defaults -> no-AA low-power -> bare
-   * minimum. Returns the renderer plus whether MSAA actually stuck (a
-   * GPU that refuses an AA context still gets a working renderer).
+   * One round of renderer attempts for the wanted MSAA setting, WebGPU
+   * first: WebGPURenderer itself falls back to its WebGL2 backend when
+   * the browser has no WebGPU adapter (non-Chrome, old Chrome, some
+   * WebViews), so the first attempt already covers both. The ladder
+   * then forces WebGL (covers a WebGPU init that hangs or throws past
+   * three's own fallback), drops MSAA, and finally goes low-power bare
+   * minimum. Returns the renderer, the backend it actually got, and
+   * whether MSAA was requested successfully.
    */
-  private createRenderer(
-    wantAntialias: boolean,
-  ): { renderer: THREE.WebGLRenderer; canvas: HTMLCanvasElement; msaa: boolean } | null {
-    const attempts: Array<{ attrs: THREE.WebGLRendererParameters; msaa: boolean }> = [
-      { attrs: { antialias: wantAntialias, powerPreference: "high-performance" }, msaa: wantAntialias },
-      { attrs: { antialias: wantAntialias }, msaa: wantAntialias },
+  private async createRenderer(wantAntialias: boolean): Promise<MadeRenderer | null> {
+    interface Attempt {
+      antialias: boolean;
+      forceWebGL: boolean;
+      powerPreference: "high-performance" | "low-power";
+      stencil: boolean;
+    }
+    const attempts: Attempt[] = [
+      { antialias: wantAntialias, forceWebGL: this.forceWebGL, powerPreference: "high-performance", stencil: true },
+      ...(this.forceWebGL
+        ? []
+        : [{ antialias: wantAntialias, forceWebGL: true, powerPreference: "high-performance", stencil: true } as Attempt]),
       ...(wantAntialias
-        ? [
-            { attrs: { antialias: false, powerPreference: "high-performance" } as THREE.WebGLRendererParameters, msaa: false },
-          ]
+        ? [{ antialias: false, forceWebGL: this.forceWebGL, powerPreference: "high-performance", stencil: true } as Attempt]
         : []),
-      { attrs: { antialias: false, powerPreference: "low-power", stencil: false }, msaa: false },
-      {
-        attrs: { antialias: false, stencil: false, alpha: false, failIfMajorPerformanceCaveat: false },
-        msaa: false,
-      },
+      { antialias: false, forceWebGL: true, powerPreference: "low-power", stencil: false },
     ];
-    for (const { attrs, msaa } of attempts) {
+    for (const attempt of attempts) {
       const canvas = document.createElement("canvas");
+      let renderer: WebGPURenderer | null = null;
       try {
-        const renderer = new THREE.WebGLRenderer({ ...attrs, canvas });
+        renderer = new WebGPURenderer({
+          canvas,
+          antialias: attempt.antialias,
+          forceWebGL: attempt.forceWebGL,
+          powerPreference: attempt.powerPreference,
+          stencil: attempt.stencil,
+        });
+        // Adapter requests normally settle in milliseconds; a hung one
+        // must not leave the loading screen up forever.
+        await Promise.race([
+          renderer.init(),
+          sleep(8000).then(() => {
+            throw new Error("GPU 初始化超时");
+          }),
+        ]);
         renderer.toneMapping = THREE.ACESFilmicToneMapping;
         renderer.toneMappingExposure = 1.12;
         this.styleCanvas(canvas);
-        return { renderer, canvas, msaa };
+        const backend =
+          (renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend === true
+            ? "webgpu"
+            : "webgl";
+        const made: MadeRenderer = { renderer, canvas, msaa: attempt.antialias, backend };
+        renderer.onDeviceLost = (info) => this.handleDeviceLost(made, info.api);
+        return made;
       } catch (err) {
         this.diagnostic = err instanceof Error ? err.message : String(err);
+        if (renderer) void renderer.dispose().catch(() => undefined);
       }
     }
     return null;
   }
 
+  /** GPU device/context lost mid-game (driver reset, tab GPU crash):
+      rebuild the renderer — on WebGL if WebGPU was the one that died —
+      around the same scene and state. If even that fails, drop to the
+      2D fallback instead of a frozen canvas. */
+  private handleDeviceLost(made: MadeRenderer, api: "WebGPU" | "WebGL"): void {
+    if (this.disposed || this.renderer !== made.renderer || this.mode !== "3d") return;
+    console.error(`GPU device lost (${api}), rebuilding renderer`);
+    if (api === "WebGPU") this.forceWebGL = true;
+    const seq = ++this.rendererSwapSeq;
+    this.rendererRebuilding = true;
+    void (async () => {
+      const next = await this.createRenderer(QUALITY_TIERS[this.quality].antialias);
+      if (this.disposed || seq !== this.rendererSwapSeq) {
+        if (next) void next.renderer.dispose().catch(() => undefined);
+        return;
+      }
+      this.rendererRebuilding = false;
+      if (next) {
+        this.swapRenderer(next);
+        this.cb.onToast(
+          next.backend === "webgl" && made.backend === "webgpu"
+            ? "WebGPU 设备丢失，已切换到 WebGL 继续"
+            : "图形设备已恢复",
+        );
+        this.cb.onHud(this.hudState(performance.now()));
+      } else {
+        this.diagnostic = "图形设备丢失且重建失败";
+        this.renderer = null;
+        this.backend = null;
+        this.canvas?.remove();
+        this.setup2d();
+        this.mode = "2d";
+        this.cb.onHud(this.hudState(performance.now()));
+      }
+    })();
+  }
+
   /**
    * Initial renderer creation with two delayed retry rounds (browser GPU
-   * processes often recover after a moment). Quality switches use the
-   * synchronous createRenderer instead, so they feel instant.
+   * processes often recover after a moment).
    */
   private async tryCreateRenderer(): Promise<boolean> {
     const delays = [0, 700, 1800];
     for (const delay of delays) {
       if (delay > 0) await sleep(delay);
       if (this.disposed) return false;
-      const made = this.createRenderer(QUALITY_TIERS[this.quality].antialias);
+      const made = await this.createRenderer(QUALITY_TIERS[this.quality].antialias);
       if (made) {
         this.renderer = made.renderer;
         this.canvas = made.canvas;
         this.msaaOn = made.msaa;
+        this.backend = made.backend;
         this.container.appendChild(made.canvas);
         this.attachDrag(made.canvas);
-        setMaxAnisotropy(made.renderer.capabilities.getMaxAnisotropy());
+        setMaxAnisotropy(made.renderer.getMaxAnisotropy());
         this.diagnostic = "";
         return true;
       }
@@ -2339,7 +2458,7 @@ export class Game {
       racers: rows,
       humanCount: this.humanCount,
       fps: Math.round(this.fpsEma),
-      drawCalls: this.renderer ? this.renderer.info.render.calls : 0,
+      drawCalls: this.renderer ? this.renderer.info.render.drawCalls : 0,
       triangles: this.renderer ? this.renderer.info.render.triangles : 0,
       phase: this.phase,
       countdown: this.phase === "countdown" ? this.lastCountdownShown : null,
@@ -2360,6 +2479,7 @@ export class Game {
       pixelRatio: Math.round(this.pixelRatio() * 100) / 100,
       msaa: this.msaaOn,
       shadowMap: this.shadowMapOn ? QUALITY_TIERS[this.quality].shadowMap : 0,
+      backend: this.mode === "3d" ? this.backend : null,
     };
   }
 

@@ -6,6 +6,8 @@
 // toggles via World.setShadowMap).
 
 import * as THREE from "three";
+import { MeshLambertNodeMaterial } from "three/webgpu";
+import { float, instanceIndex, positionLocal, sin, time, vec3 } from "three/tsl";
 import { mergeGeometries, mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import {
@@ -451,7 +453,13 @@ export function buildWorld(
   }
 
   // ---- grass with GPU wind ------------------------------------------------------
-  const grassUniforms = { uTime: { value: 0 } };
+  // TSL positionNode instead of onBeforeCompile GLSL: the WebGPU
+  // renderer (both its WebGPU and WebGL2 backends) compiles node
+  // materials and ignores onBeforeCompile, so the sway is expressed as
+  // a node graph that runs identically on either backend. Phase comes
+  // from the instance index (golden-angle hash) rather than world
+  // position — per-blade shimmer instead of traveling waves, same
+  // amplitude/frequency as the old shader.
   {
     const blade = new THREE.BufferGeometry();
     blade.setAttribute(
@@ -462,26 +470,13 @@ export function buildWorld(
       "normal",
       new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1], 3),
     );
-    const mat = new THREE.MeshLambertMaterial({
+    const mat = new MeshLambertNodeMaterial({
       color: 0xffffff,
       side: THREE.DoubleSide,
     });
-    mat.onBeforeCompile = (shader) => {
-      shader.uniforms.uTime = grassUniforms.uTime;
-      shader.vertexShader = shader.vertexShader
-        .replace("#include <common>", "#include <common>\nuniform float uTime;")
-        .replace(
-          "#include <begin_vertex>",
-          `#include <begin_vertex>
-           #ifdef USE_INSTANCING
-             float swayPhase = instanceMatrix[3].x * 0.35 + instanceMatrix[3].z * 0.28;
-             float sway = sin(uTime * 2.2 + swayPhase) * position.y * 0.32;
-             transformed.x += sway;
-             transformed.z += sway * 0.6;
-           #endif`,
-        );
-    };
-    mat.customProgramCacheKey = () => "grass-wind";
+    const swayPhase = float(instanceIndex).mul(2.399963);
+    const sway = sin(time.mul(2.2).add(swayPhase)).mul(positionLocal.y).mul(0.32);
+    mat.positionNode = positionLocal.add(vec3(sway, 0, sway.mul(0.6)));
     const COUNT = 9000;
     const grass = new THREE.InstancedMesh(blade, mat, COUNT);
     const dummy = new THREE.Object3D();
@@ -573,7 +568,6 @@ export function buildWorld(
 
   return {
     update(timeSec: number) {
-      grassUniforms.uTime.value = timeSec;
       clouds.rotation.y = timeSec * 0.004;
       // Sync knockable prop matrices; sleeping props cost nothing.
       for (const { mesh, list } of propMeshes) {
