@@ -14,7 +14,15 @@
 // Bundle note: @dimforge/rapier3d-compat embeds the WASM as base64,
 // adding roughly 4.2MB raw (~1.5MB gzipped) to the client bundle.
 
-import { OBSTACLES, ROAD_HALF_WIDTH, groundHeightAt, track, type MapId } from "./track";
+import {
+  EMBANKMENT_SHOULDER,
+  OBSTACLES,
+  ROAD_HALF_WIDTH,
+  elevationAt,
+  embankmentFlare,
+  track,
+  type MapId,
+} from "./track";
 import type { Prop, PropField, PropKind } from "./props";
 
 type RapierModule = typeof import("@dimforge/rapier3d-compat");
@@ -174,29 +182,29 @@ export class RapierPhysics {
     // One row per track sample (~1m), matching the visual ribbon so
     // tight switchbacks and steep grades line up with what is drawn.
     const rows = samples.map((_, i) => i);
-    // Cross-section stations matching groundHeightAt exactly: full
-    // road height across the embankment top (|lateral| <= half+1),
-    // then a linear blend down to the grass at |lateral| = half+8.
-    // A single two-vertex strip at the blended edge height would put
-    // the whole road surface below the visual ribbon on the mountain
-    // map (the car sank into the road by ~26% of the elevation).
-    const stations = [
-      -(ROAD_HALF_WIDTH + 8),
-      -(ROAD_HALF_WIDTH + 1),
-      ROAD_HALF_WIDTH + 1,
-      ROAD_HALF_WIDTH + 8,
-    ];
-    const perRow = stations.length;
+    // Cross-section matching the visual embankment exactly: flat at
+    // road height across the road and shoulder, then the skirt
+    // flaring out as it drops below the grass plane. The old section
+    // (flat to |lateral| 8, slope to |lateral| 15) reached past the
+    // centre of curvature on every tight bend, folding the slope
+    // triangles back across the road as an invisible wall; the
+    // flare is now clamped per-sample on the inside of a bend
+    // (embankmentFlare) so the section can never fold.
+    const top = ROAD_HALF_WIDTH + EMBANKMENT_SHOULDER;
+    const perRow = 4;
     const verts = new Float32Array(rows.length * perRow * 3);
     rows.forEach((si, r) => {
       const sm = samples[si]!;
-      stations.forEach((lateral, k) => {
+      const elev = elevationAt(sm.s, map) + 0.01;
+      const stations: Array<[number, number]> = [
+        [-(top + embankmentFlare(sm, -1)), -0.6],
+        [-top, elev],
+        [top, elev],
+        [top + embankmentFlare(sm, 1), -0.6],
+      ];
+      stations.forEach(([lateral, y], k) => {
         verts.set(
-          [
-            sm.x + sm.nx * lateral,
-            groundHeightAt(sm.s, lateral, map) + 0.01,
-            sm.z + sm.nz * lateral,
-          ],
+          [sm.x + sm.nx * lateral, y, sm.z + sm.nz * lateral],
           (r * perRow + k) * 3,
         );
       });

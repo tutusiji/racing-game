@@ -14,14 +14,17 @@ export const ROAD_HALF_WIDTH = 7;
 export const TOTAL_LAPS = 3;
 
 /** The three lobby-selectable maps, each with its own circuit shape.
-    All three roughly doubled in size (lap ~930-1040m) with more bends:
+    All three roughly doubled in size (lap ~920-1040m) with more bends:
     - classic: kidney/gourd loop with a pinched waist, flat, no
-      obstacles. Tightest radius ~16m.
-    - obstacle: S-bends and a proper hairpin (tightest ~13m) plus
+      obstacles. Tightest radius ~12m.
+    - obstacle: S-bends and a proper hairpin (tightest ~11m) plus
       knockable barriers/cones/tire stacks (see props.ts) and ramps.
-    - mountain: near-continuous switchbacks (tightest ~10m, longest
-      near-straight ~23m) on a rolling embankment; slope
-      accelerates/brakes the car, AI adapts its pace to the grade. */
+    - mountain: near-continuous switchbacks (tightest ~10.6m) on a
+      rolling embankment; slope accelerates/brakes the car, AI
+      adapts its pace to the grade.
+    Radii are after bakeTrack's curvature-limited smoothing; the raw
+    spline dips to ~6m on the mountain map, tighter than the road
+    is wide, which folded the road collider into invisible walls. */
 export type MapId = "classic" | "obstacle" | "mountain";
 
 export const MAP_IDS: MapId[] = ["classic", "obstacle", "mountain"];
@@ -62,14 +65,38 @@ export function slopeAt(s: number, map: MapId): number {
   return (elevationAt(s + d, map) - elevationAt(s - d, map)) / (2 * d);
 }
 
-/** Ground height for a car at (s, lateral): full road height on the
-    embankment, blending down to the grass plane off the side. */
+/** Embankment cross-section shared by the visual skirt, the Rapier
+    road collider and groundHeightAt, so what the driver sees is
+    exactly what the wheels hit: flat shoulder past the road edge,
+    then a skirt flaring out as it drops to the grass. */
+export const EMBANKMENT_SHOULDER = 0.8;
+export const EMBANKMENT_FLARE = 2.6;
+
+/** Skirt flare for one side of a sample, clamped on the inside of a
+    bend so the skirt base never crosses the centre of curvature.
+    A cross-section reaching past that centre folds back over the
+    road, and the folded triangles become an invisible wall across
+    the driving surface (the mountain switchbacks' old bug: skirt
+    stations at |lateral| 15 on bends of radius ~6-10m). */
+export function embankmentFlare(
+  sm: { turn: number },
+  side: number,
+): number {
+  if (side * sm.turn <= 0) return EMBANKMENT_FLARE;
+  const radius = 1 / Math.abs(sm.turn);
+  const room = radius - 0.8 - (ROAD_HALF_WIDTH + EMBANKMENT_SHOULDER);
+  return Math.min(EMBANKMENT_FLARE, Math.max(0.6, room));
+}
+
+/** Ground height for a car at (s, lateral): full road height across
+    the road and shoulder, blending down the skirt to the grass. */
 export function groundHeightAt(s: number, lateral: number, map: MapId): number {
   const elev = elevationAt(s, map);
   if (elev === 0) return 0;
   const off = Math.abs(lateral);
-  if (off <= ROAD_HALF_WIDTH + 1) return elev;
-  return elev * Math.max(0, 1 - (off - ROAD_HALF_WIDTH - 1) / 7);
+  const top = ROAD_HALF_WIDTH + EMBANKMENT_SHOULDER;
+  if (off <= top) return elev;
+  return elev * Math.max(0, 1 - (off - top) / EMBANKMENT_FLARE);
 }
 
 export interface Obstacle {
@@ -127,9 +154,10 @@ export const AI_DRIVERS = [
 // Control points (x, z) per map, counter-clockwise seen from above.
 // Start/finish sits on the southern straight near (0, -118) on all
 // three; shapes diverge from the east rise onwards. Checked
-// numerically: lap classic ~926m / obstacle ~1036m / mountain ~927m,
-// grid zone radius >= ~17m, tightest bend classic ~16m / obstacle
-// hairpin ~13m / mountain switchback ~10m, no self-crossings,
+// numerically after bakeTrack smoothing: lap classic ~925m /
+// obstacle ~1035m / mountain ~917m, grid zone untouched (radius
+// >= ~17m there), tightest bend classic ~12m / obstacle hairpin
+// ~11m / mountain switchback ~10.6m, no self-crossings,
 // parallel legs >= 37m apart (road is 14m wide).
 const MAP_CONTROL_POINTS: Record<MapId, Array<[number, number]>> = {
   // Kidney/gourd: pinched waist on the east, indented west flank.
@@ -172,6 +200,9 @@ export interface TrackSample {
   /** Heading angle (atan2 style, 0 = +x axis) of the tangent. */
   heading: number;
   curvature: number;
+  /** Signed curvature in rad/m: the centre of the bend sits at
+      p + n / turn, so sign(turn) is the inside lateral direction. */
+  turn: number;
 }
 
 const SAMPLE_COUNT = 900;
@@ -187,32 +218,82 @@ function bakeTrack(controlPoints: Array<[number, number]>): BakedTrack {
       true,
       "centripetal",
     );
-    const points = curve.getSpacedPoints(SAMPLE_COUNT);
+    const spaced = curve.getSpacedPoints(SAMPLE_COUNT);
     // getSpacedPoints returns SAMPLE_COUNT+1 points for a closed curve with
     // the last duplicating the first; drop the duplicate.
-    points.pop();
-    const n = points.length;
+    spaced.pop();
+    const n = spaced.length;
+    const px = spaced.map((p) => p.x);
+    const pz = spaced.map((p) => p.z);
+
+    // Curvature-limited smoothing: the raw spline's tightest bends
+    // (mountain switchbacks, radius ~6m) are tighter than the road
+    // is wide, so the road ribbon and its collider fold over
+    // themselves at the apex and cars hit invisible walls. Pull
+    // samples toward their chord midpoint only where the local
+    // radius is under ~13m; straights and gentle bends (including
+    // the start grid) stay exactly where the spline put them.
+    // Measured after: tightest radius ~10.6m mountain / ~10.9m
+    // obstacle / ~12m classic, max displacement ~2m at apexes.
+    const headings = new Float64Array(n);
+    const weights = new Float64Array(n);
+    const smoothWeights = new Float64Array(n);
+    for (let iter = 0; iter < 120; iter++) {
+      let length = 0;
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n;
+        length += Math.hypot(px[j]! - px[i]!, pz[j]! - pz[i]!);
+        const prev = (i - 1 + n) % n;
+        headings[i] = Math.atan2(pz[j]! - pz[prev]!, px[j]! - px[prev]!);
+      }
+      const window = (6 / n) * length;
+      let anyTight = false;
+      for (let i = 0; i < n; i++) {
+        let dh = headings[(i + 3) % n]! - headings[(i - 3 + n) % n]!;
+        while (dh > Math.PI) dh -= Math.PI * 2;
+        while (dh < -Math.PI) dh += Math.PI * 2;
+        const radius = Math.abs(dh) > 1e-9 ? window / Math.abs(dh) : Infinity;
+        weights[i] = Math.max(0, Math.min(1, (13 - radius) / 13));
+        if (weights[i]! > 0) anyTight = true;
+      }
+      if (!anyTight) break;
+      for (let i = 0; i < n; i++) {
+        let sum = 0;
+        for (let d = -6; d <= 6; d++) sum += weights[(i + d + n) % n]!;
+        smoothWeights[i] = sum / 13;
+      }
+      const ox = [...px];
+      const oz = [...pz];
+      for (let i = 0; i < n; i++) {
+        const f = 0.35 * smoothWeights[i]!;
+        if (f === 0) continue;
+        const a = (i - 2 + n) % n;
+        const b = (i + 2) % n;
+        px[i] = ox[i]! + f * ((ox[a]! + ox[b]!) / 2 - ox[i]!);
+        pz[i] = oz[i]! + f * ((oz[a]! + oz[b]!) / 2 - oz[i]!);
+      }
+    }
+
     let length = 0;
-    const raw: Array<Omit<TrackSample, "s" | "curvature">> = [];
+    const raw: Array<Omit<TrackSample, "s" | "curvature" | "turn">> = [];
     for (let i = 0; i < n; i++) {
-      const p = points[i]!;
-      const next = points[(i + 1) % n]!;
-      const prev = points[(i - 1 + n) % n]!;
-      let tx = next.x - prev.x;
-      let tz = next.z - prev.z;
+      const next = (i + 1) % n;
+      const prev = (i - 1 + n) % n;
+      let tx = px[next]! - px[prev]!;
+      let tz = pz[next]! - pz[prev]!;
       const tl = Math.hypot(tx, tz) || 1;
       tx /= tl;
       tz /= tl;
       raw.push({
-        x: p.x,
-        z: p.z,
+        x: px[i]!,
+        z: pz[i]!,
         tx,
         tz,
         nx: -tz,
         nz: tx,
         heading: Math.atan2(tz, tx),
       });
-      length += Math.hypot(next.x - p.x, next.z - p.z);
+      length += Math.hypot(px[next]! - px[i]!, pz[next]! - pz[i]!);
     }
     const samples: TrackSample[] = [];
     for (let i = 0; i < n; i++) {
@@ -221,10 +302,16 @@ function bakeTrack(controlPoints: Array<[number, number]>): BakedTrack {
       let dh = next.heading - prev.heading;
       while (dh > Math.PI) dh -= Math.PI * 2;
       while (dh < -Math.PI) dh += Math.PI * 2;
+      const prev3 = raw[(i - 3 + n) % n]!;
+      const next3 = raw[(i + 3) % n]!;
+      let dh3 = next3.heading - prev3.heading;
+      while (dh3 > Math.PI) dh3 -= Math.PI * 2;
+      while (dh3 < -Math.PI) dh3 += Math.PI * 2;
       samples.push({
         ...raw[i]!,
         s: (i / n) * length,
         curvature: Math.abs(dh),
+        turn: dh3 / ((6 / n) * length),
       });
     }
     return { samples, length };
@@ -266,6 +353,7 @@ function sampleAt(baked: BakedTrack, s: number): TrackSample {
     s: wrapped,
     heading,
     curvature: a.curvature + (b.curvature - a.curvature) * t,
+    turn: a.turn + (b.turn - a.turn) * t,
   };
 }
 

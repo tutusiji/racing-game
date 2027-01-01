@@ -11,10 +11,12 @@ import { float, instanceIndex, positionLocal, sin, time, vec3 } from "three/tsl"
 import { mergeGeometries, mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import {
+  EMBANKMENT_SHOULDER,
   OBSTACLES,
   PALETTE,
   ROAD_HALF_WIDTH,
   elevationAt,
+  embankmentFlare,
   groundHeightAt,
   mulberry32,
   slopeAt,
@@ -131,10 +133,16 @@ export function buildWorld(
   root.add(ribbon(ROAD_HALF_WIDTH - 0.35, 0.7, PALETTE.cream, 0.035, map));
   root.add(ribbon(-ROAD_HALF_WIDTH + 0.35, 0.7, PALETTE.cream, 0.035, map));
   if (map === "mountain") {
-    // Embankment skirts: road edge down to the grass plane so the
-    // elevated road never floats with a visible gap underneath.
-    root.add(skirt(ROAD_HALF_WIDTH, 0x6d9e4a, map));
-    root.add(skirt(-ROAD_HALF_WIDTH, 0x6d9e4a, map));
+    // Embankment: flat grass shoulder past the road edge, then skirts
+    // down to the grass plane so the elevated road never floats with
+    // a visible gap underneath. Same cross-section as the Rapier
+    // road collider, so the visible wall is the wall wheels hit.
+    const shoulderAt = ROAD_HALF_WIDTH + EMBANKMENT_SHOULDER / 2;
+    root.add(ribbon(shoulderAt, EMBANKMENT_SHOULDER, 0x6d9e4a, 0.018, map));
+    root.add(ribbon(-shoulderAt, EMBANKMENT_SHOULDER, 0x6d9e4a, 0.018, map));
+    const skirtAt = ROAD_HALF_WIDTH + EMBANKMENT_SHOULDER;
+    root.add(skirt(skirtAt, 0x6d9e4a, map));
+    root.add(skirt(-skirtAt, 0x6d9e4a, map));
   }
 
   // Center dashes.
@@ -680,8 +688,10 @@ function skirt(offset: number, color: number, map: MapId): THREE.Mesh {
     const elev = elevationAt(sm.s, map);
     const tx = sm.x + sm.nx * offset;
     const tz = sm.z + sm.nz * offset;
-    const bx = sm.x + sm.nx * (offset + side * 2.6);
-    const bz = sm.z + sm.nz * (offset + side * 2.6);
+    // Flare clamped on the inside of bends, matching the collider:
+    // an unclamped base would fold across the road at tight apexes.
+    const bx = sm.x + sm.nx * (offset + side * embankmentFlare(sm, side));
+    const bz = sm.z + sm.nz * (offset + side * embankmentFlare(sm, side));
     positions.set([tx, elev + 0.02, tz, bx, -0.6, bz], i * 6);
     normals.set([sm.nx * side, 0.35, sm.nz * side, sm.nx * side, 0.35, sm.nz * side], i * 6);
     const a = i * 2;
