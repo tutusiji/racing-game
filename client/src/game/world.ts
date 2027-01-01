@@ -177,16 +177,15 @@ export function buildWorld(
       gantry.add(post);
     }
     const bannerTex = bannerTexture("起跑线 START");
-    const bannerTexFlip = bannerTex.clone();
-    bannerTexFlip.wrapS = THREE.RepeatWrapping;
-    bannerTexFlip.repeat.x = -1;
-    bannerTexFlip.needsUpdate = true;
     const bannerSide = lambert(0x14202b, false);
+    // BoxGeometry UVs already read correctly from outside on both ±x
+    // faces, so the same texture serves the approach side (-x, seen
+    // before the line) and the far side (+x) with no mirroring.
     const banner = new THREE.Mesh(
       new THREE.BoxGeometry(0.5, 1.5, (ROAD_HALF_WIDTH + 1.1) * 2),
       [
         new THREE.MeshLambertMaterial({ map: bannerTex }),
-        new THREE.MeshLambertMaterial({ map: bannerTexFlip }),
+        new THREE.MeshLambertMaterial({ map: bannerTex }),
         bannerSide,
         bannerSide,
         bannerSide,
