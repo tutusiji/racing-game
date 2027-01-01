@@ -1,24 +1,26 @@
 // Track math shared by the 3D renderer, the 2D fallback, physics and AI.
 //
-// The circuit is a closed Catmull-Rom spline through hand-placed control
-// points (a kidney-shaped dirt loop). It is baked once into arc-length
-// samples; everything else (road ribbon, fences, AI pathing, lap and
-// checkpoint判定, ranking progress) reads from those samples.
+// Each map has its own circuit: a closed Catmull-Rom spline through
+// hand-placed control points, baked into arc-length samples. The
+// exported `track` is the active circuit; `track.loadMap(map)` swaps
+// its samples in place so every reader (road ribbon, fences, AI
+// pathing, lap/checkpoint判定, ranking progress, respawn) follows the
+// current map's shape. All three share the southern start straight so
+// the grid column (s in [-125, +35]) stays gentle and flat.
 
 import * as THREE from "three";
 
 export const ROAD_HALF_WIDTH = 7;
 export const TOTAL_LAPS = 3;
 
-/** The three lobby-selectable maps. All share the same circuit spline
-    (minimap, lap/checkpoint logic and AI route stay valid); they differ
-    in elevation, obstacles and dressing:
-    - classic: flat dirt loop, no obstacles.
-    - obstacle: flat, but barriers/cones/tire stacks on the road are
-      knockable rigid bodies (see props.ts) plus ramps that launch
-      the car.
-    - mountain: the road climbs and dives on an embankment, slope
-      accelerates/brakes the car, AI adapts its pace to the grade. */
+/** The three lobby-selectable maps, each with its own circuit shape:
+    - classic: kidney/gourd loop with a pinched waist, flat, no
+      obstacles. Tightest radius ~10m, like the original circuit.
+    - obstacle: S-bends and a proper hairpin (tightest ~7m) plus
+      knockable barriers/cones/tire stacks (see props.ts) and ramps.
+    - mountain: winding switchback bends (tightest ~9m) on an
+      embankment; slope accelerates/brakes the car, AI adapts its
+      pace to the grade. */
 export type MapId = "classic" | "obstacle" | "mountain";
 
 export const MAP_IDS: MapId[] = ["classic", "obstacle", "mountain"];
@@ -35,9 +37,9 @@ function smoothstep(a: number, b: number, x: number): number {
 /** Road surface height at arc length s. Mountain only; the start
     straight and the whole human/AI grid column (s in [-125, +35])
     stay flat so grid slots and the gantry never float. */
-export function elevationAt(s: number, map: MapId): number {
+export function elevationAt(s: number, map: MapId, length = track.length): number {
   if (map !== "mountain") return 0;
-  const L = track.length;
+  const L = length;
   const w = ((s % L) + L) % L;
   const env = smoothstep(35, 115, w) * (1 - smoothstep(L - 205, L - 125, w));
   if (env <= 0) return 0;
@@ -66,6 +68,8 @@ export function groundHeightAt(s: number, lateral: number, map: MapId): number {
 }
 
 export interface Obstacle {
+  /** Fraction of lap length; s is derived from the active circuit. */
+  frac: number;
   /** Arc length along the circuit. */
   s: number;
   /** Lateral offset from centerline (left positive). */
@@ -115,24 +119,34 @@ export const AI_DRIVERS = [
   { name: "AI·粉团", color: "#e84fd8" },
 ];
 
-// Control points (x, z) of the loop, counter-clockwise seen from above.
-// Start/finish sits on the southern straight near (0, -64).
-const CONTROL_POINTS: Array<[number, number]> = [
-  [0, -64],
-  [38, -58],
-  [62, -34],
-  [66, -2],
-  [52, 26],
-  [58, 52],
-  [34, 72],
-  [2, 78],
-  [-32, 70],
-  [-54, 48],
-  [-46, 20],
-  [-64, -6],
-  [-60, -38],
-  [-34, -58],
-];
+// Control points (x, z) per map, counter-clockwise seen from above.
+// Start/finish sits on the southern straight near (0, -64) on all
+// three; shapes diverge from the east rise onwards. Radii were
+// checked numerically: grid zone >= ~16m everywhere, tightest bend
+// classic ~10m / obstacle hairpin ~7m / mountain switchback ~9m, no
+// self-crossings, parallel legs >= 29m apart (road is 14m wide).
+const MAP_CONTROL_POINTS: Record<MapId, Array<[number, number]>> = {
+  // Kidney/gourd: pinched waist on the east, indented west flank.
+  classic: [
+    [0, -64], [40, -60], [64, -42], [72, -14], [64, 12], [46, 26],
+    [36, 44], [40, 64], [22, 82], [-8, 88], [-36, 80], [-54, 60],
+    [-58, 34], [-52, 12], [-60, -14], [-60, -40], [-34, -58],
+  ],
+  // S-bends + hairpin: east leg climbs, folds back south on the inner
+  // leg, then S-curves across the north.
+  obstacle: [
+    [0, -64], [42, -60], [66, -44], [76, -16], [76, 10], [66, 26],
+    [52, 28], [43, 17], [35, 6], [24, 5], [17, 17], [13, 32],
+    [-6, 44], [-28, 42], [-50, 50], [-62, 30], [-64, 4], [-60, -20],
+    [-58, -42], [-38, -58],
+  ],
+  // Winding switchbacks up the east side, elevation retained.
+  mountain: [
+    [0, -64], [40, -60], [64, -44], [70, -18], [64, 0], [68, 22],
+    [56, 38], [60, 58], [38, 78], [8, 86], [-24, 82], [-48, 64],
+    [-54, 38], [-50, 14], [-58, -10], [-60, -38], [-34, -58],
+  ],
+};
 
 export interface TrackSample {
   x: number;
@@ -152,13 +166,14 @@ export interface TrackSample {
 
 const SAMPLE_COUNT = 900;
 
-class Track {
-  readonly samples: TrackSample[] = [];
-  readonly length: number;
+interface BakedTrack {
+  samples: TrackSample[];
+  length: number;
+}
 
-  constructor() {
+function bakeTrack(controlPoints: Array<[number, number]>): BakedTrack {
     const curve = new THREE.CatmullRomCurve3(
-      CONTROL_POINTS.map(([x, z]) => new THREE.Vector3(x, 0, z)),
+      controlPoints.map(([x, z]) => new THREE.Vector3(x, 0, z)),
       true,
       "centripetal",
     );
@@ -189,46 +204,85 @@ class Track {
       });
       length += Math.hypot(next.x - p.x, next.z - p.z);
     }
-    this.length = length;
+    const samples: TrackSample[] = [];
     for (let i = 0; i < n; i++) {
       const prev = raw[(i - 6 + n) % n]!;
       const next = raw[(i + 6) % n]!;
       let dh = next.heading - prev.heading;
       while (dh > Math.PI) dh -= Math.PI * 2;
       while (dh < -Math.PI) dh += Math.PI * 2;
-      this.samples.push({
+      samples.push({
         ...raw[i]!,
         s: (i / n) * length,
         curvature: Math.abs(dh),
       });
     }
+    return { samples, length };
+}
+
+const BAKED_TRACKS: Record<MapId, BakedTrack> = {
+  classic: bakeTrack(MAP_CONTROL_POINTS.classic),
+  obstacle: bakeTrack(MAP_CONTROL_POINTS.obstacle),
+  mountain: bakeTrack(MAP_CONTROL_POINTS.mountain),
+};
+
+/** Baked geometry of any map without switching the active circuit
+    (map-picker thumbnails draw all three shapes). */
+export function trackGeometryFor(map: MapId): BakedTrack {
+  return BAKED_TRACKS[map];
+}
+
+function sampleAt(baked: BakedTrack, s: number): TrackSample {
+  const { samples, length } = baked;
+  const n = samples.length;
+  const wrapped = ((s % length) + length) % length;
+  const f = (wrapped / length) * n;
+  const i = Math.floor(f) % n;
+  const j = (i + 1) % n;
+  const t = f - Math.floor(f);
+  const a = samples[i]!;
+  const b = samples[j]!;
+  let dh = b.heading - a.heading;
+  while (dh > Math.PI) dh -= Math.PI * 2;
+  while (dh < -Math.PI) dh += Math.PI * 2;
+  const heading = a.heading + dh * t;
+  return {
+    x: a.x + (b.x - a.x) * t,
+    z: a.z + (b.z - a.z) * t,
+    tx: Math.cos(heading),
+    tz: Math.sin(heading),
+    nx: -Math.sin(heading),
+    nz: Math.cos(heading),
+    s: wrapped,
+    heading,
+    curvature: a.curvature + (b.curvature - a.curvature) * t,
+  };
+}
+
+/** Sample of any map's circuit at arc length s (wraps). */
+export function trackAtFor(map: MapId, s: number): TrackSample {
+  return sampleAt(BAKED_TRACKS[map], s);
+}
+
+class Track {
+  samples: TrackSample[] = BAKED_TRACKS.classic.samples;
+  length: number = BAKED_TRACKS.classic.length;
+  map: MapId = "classic";
+
+  /** Switch the active circuit in place: samples/length swap to the
+      map's baked shape and obstacle arc positions follow its length.
+      Every module reading `track.*` sees the new shape immediately. */
+  loadMap(map: MapId): void {
+    this.map = map;
+    const baked = BAKED_TRACKS[map];
+    this.samples = baked.samples;
+    this.length = baked.length;
+    for (const o of OBSTACLES) o.s = o.frac * baked.length;
   }
 
   /** Sample at arc length s (wraps), interpolated. */
   at(s: number): TrackSample {
-    const n = this.samples.length;
-    const wrapped = ((s % this.length) + this.length) % this.length;
-    const f = (wrapped / this.length) * n;
-    const i = Math.floor(f) % n;
-    const j = (i + 1) % n;
-    const t = f - Math.floor(f);
-    const a = this.samples[i]!;
-    const b = this.samples[j]!;
-    let dh = b.heading - a.heading;
-    while (dh > Math.PI) dh -= Math.PI * 2;
-    while (dh < -Math.PI) dh += Math.PI * 2;
-    const heading = a.heading + dh * t;
-    return {
-      x: a.x + (b.x - a.x) * t,
-      z: a.z + (b.z - a.z) * t,
-      tx: Math.cos(heading),
-      tz: Math.sin(heading),
-      nx: -Math.sin(heading),
-      nz: Math.cos(heading),
-      s: wrapped,
-      heading,
-      curvature: a.curvature + (b.curvature - a.curvature) * t,
-    };
+    return sampleAt({ samples: this.samples, length: this.length }, s);
   }
 
   /**
@@ -287,7 +341,7 @@ export const track = new Track();
 /** Obstacle-course layout: solids alternate sides leaving a clear gap,
     ramps sit on straighter stretches. Nothing near the grid/start. */
 export const OBSTACLES: Obstacle[] = (() => {
-  const L = track.length;
+  const L = BAKED_TRACKS.obstacle.length;
   const spec: Array<[number, number, Obstacle["kind"]]> = [
     [0.09, -3.4, "barrier"],
     [0.14, 3.2, "cone"],
@@ -308,6 +362,7 @@ export const OBSTACLES: Obstacle[] = (() => {
     [0.94, 1.2, "tire"],
   ];
   return spec.map(([frac, lateral, kind]) => ({
+    frac,
     s: frac * L,
     lateral,
     kind,

@@ -1326,41 +1326,12 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
     if (!isSimon) {
       addTrim(s.wheelbase - s.wheelR * 2.2, 0.15, 0.07, 0, s.clearance + 0.04, flankZ, dark); // side skirt, between the wheels only
     }
-    // Character line + door cuts + flush handles.
-    addTrim(s.length * 0.62, 0.035, 0.04, -0.05, s.bodyTop - 0.24, flankZ + side * 0.015, chrome, 0.03);
-    for (const dx of [0.32, -0.62]) {
-      addTrim(0.035, s.bodyTop - s.clearance - 0.18, 0.035, dx, (s.bodyTop + s.clearance) / 2, flankZ + side * 0.01, dark);
-    }
-    for (const hx of [0.12, -0.82]) {
-      addTrim(0.24, 0.045, 0.05, hx, s.bodyTop - 0.13, flankZ + side * 0.02, dark);
-    }
-    // Window chrome sill + B/C pillars.
-    addTrim(roofLen + 0.75, 0.045, 0.045, (s.cabinFront + s.cabinRear) / 2 + 0.08, s.bodyTop + 0.03, side * (s.width / 2 - 0.17), chrome);
-    addTrim(0.07, s.roofY - s.bodyTop - 0.06, 0.05, -0.18, (s.roofY + s.bodyTop) / 2, side * (s.width / 2 - 0.2), dark);
+    // Clean flank: no waistline strip, door cuts, handles, window
+    // sill or pillar lines — the side stays one smooth surface.
     // Mirror: stalk + housing + glass.
     addTrim(0.07, 0.05, 0.16, s.cabinFront - 0.2, s.bodyTop + 0.13, side * (s.width / 2 + 0.02), dark);
     addEllipsoid(0.14, 0.085, 0.1, s.cabinFront - 0.2, s.bodyTop + 0.2, side * (s.width / 2 + 0.1), dark);
     addTrim(0.03, 0.11, 0.14, s.cabinFront - 0.32, s.bodyTop + 0.2, side * (s.width / 2 + 0.1), 0x9fc6dd);
-    // Flowing waistline crease: a chrome arc tube sweeping from the
-    // front fender up over the rear haunch, like the real cars' shoulder.
-    {
-      const waist = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(nose - 0.55, s.bodyTop - 0.3, flankZ + side * 0.02),
-        new THREE.Vector3(0.55, s.bodyTop - 0.22, flankZ + side * 0.035),
-        new THREE.Vector3(-0.55, s.bodyTop - 0.18, flankZ + side * 0.035),
-        new THREE.Vector3(tail + 0.42, s.bodyTop - 0.1, flankZ + side * 0.02),
-      ]);
-      trimParts.push(paintGeo(new THREE.TubeGeometry(waist, 24, 0.02, 6), chrome));
-      // Window frame arc following the cabin silhouette.
-      const frame = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(s.cabinFront - 0.16, s.bodyTop + 0.06, side * (s.width / 2 - 0.19)),
-        new THREE.Vector3(s.cabinFront - 0.42, s.roofY - 0.12, side * (s.width / 2 - 0.27)),
-        new THREE.Vector3(roofCx, s.roofY + 0.01, side * (s.width / 2 - 0.3)),
-        new THREE.Vector3(roofRear + 0.05, s.roofY - 0.1, side * (s.width / 2 - 0.27)),
-        new THREE.Vector3(s.cabinRear + 0.12, s.bodyTop + 0.08, side * (s.width / 2 - 0.19)),
-      ]);
-      trimParts.push(paintGeo(new THREE.TubeGeometry(frame, 28, 0.022, 6), chrome));
-    }
     // Charge port flap.
     const port = new THREE.CylinderGeometry(0.09, 0.09, 0.04, 10).rotateX(Math.PI / 2);
     port.translate(tail + 0.55, s.bodyTop - 0.3, flankZ + side * 0.02);
@@ -1401,12 +1372,6 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
     for (let i = -5; i <= 5; i++) {
       addTrim(0.05, 0.4, 0.055, nose - 0.05, s.clearance + 0.38, i * 0.12, chrome);
     }
-    // Long-hood crease lines running back from the brow.
-    for (const side of [-1, 1]) {
-      addTrim(1.15, 0.03, 0.045, nose - 0.75, s.hoodY + 0.015, side * s.width * 0.3, chrome);
-      // Upright C-pillar chrome blade: the formal three-box read.
-      addTrim(0.09, s.roofY - s.bodyTop - 0.02, 0.05, s.cabinRear + 0.1, (s.roofY + s.bodyTop) / 2, side * (s.width / 2 - 0.2), chrome, -0.18);
-    }
     // Trunk deck slab + chrome lip over the tail bar.
     addTrim(0.72, 0.07, s.width * 0.8, tail + 0.38, s.bodyTop + 0.03, 0, chrome);
     addCapsuleBar(s.width * 0.86, 0.07, tail + 0.01, s.bodyTop - 0.14, 0, 0xff2e2e);
@@ -1430,14 +1395,13 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
     addTrim(0.12, 0.22, s.width * 0.7, nose - 0.1, s.clearance + 0.14, 0, 0xb9c2ca);
     addCapsuleBar(s.width * 0.78, 0.06, tail + 0.01, s.bodyTop - 0.12, 0, 0xff2e2e);
   } else if (carId === "yuanplus") {
-    // Crossover cladding: thick arch trim + silver D-pillar blade.
+    // Crossover cladding: thick arch trim.
     for (const side of [-1, 1]) {
       for (const wx of [s.wheelbase / 2, -s.wheelbase / 2]) {
         const clad = new THREE.TorusGeometry(s.wheelR + 0.12, 0.09, 10, 22, Math.PI);
         clad.translate(wx, s.wheelR, side * (s.width / 2 - 0.02));
         trimParts.push(paintGeo(clad, 0x2c333a));
       }
-      addTrim(0.1, s.roofY - s.bodyTop - 0.04, 0.05, s.cabinRear + 0.16, (s.roofY + s.bodyTop) / 2, side * (s.width / 2 - 0.2), chrome, 0.35);
     }
   } else if (carId === "seagull") {
     // Cute two-box: big round lamps, smile intake.
@@ -1448,8 +1412,8 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
   }
   if (carId === "yangwangu9") {
     // 仰望U9 signature kit (from the reference photos): sharp C-shaped
-    // LED headlights wrapping the front corners, butterfly-door cut
-    // lines, deep side intakes, carbon splitter/diffuser, and the big
+    // LED headlights wrapping the front corners, deep side intakes,
+    // carbon splitter/diffuser, and the big
     // swan-neck rear wing — the only wing in the garage.
     const carbon = 0x14181d;
     for (const side of [-1, 1]) {
@@ -1458,18 +1422,9 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
       addEllipsoid(0.4, 0.05, 0.1, nose - 0.36, s.hoodY - 0.07, side * s.width * 0.36, 0xeaf7ff);
       addTrim(0.07, 0.34, 0.09, nose - 0.14, s.hoodY - 0.26, side * s.width * 0.44, 0xbfe6ff, 0.18);
       addEllipsoid(0.3, 0.045, 0.09, nose - 0.3, s.clearance + 0.3, side * s.width * 0.38, 0xdff4ff);
-      // Butterfly-door outline: dark cut line arcing from the A-pillar
-      // down and back along the flank, plus the deep side intake
-      // behind the door feeding the rear motor.
-      const doorCut = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(s.cabinFront - 0.28, s.bodyTop + 0.02, flankZ + side * 0.02),
-        new THREE.Vector3(0.28, s.bodyTop - 0.3, flankZ + side * 0.035),
-        new THREE.Vector3(-0.35, s.clearance + 0.22, flankZ + side * 0.03),
-        new THREE.Vector3(-0.72, s.bodyTop - 0.18, flankZ + side * 0.02),
-      ]);
-      trimParts.push(paintGeo(new THREE.TubeGeometry(doorCut, 24, 0.022, 6), carbon));
+      // Deep side intake behind the door feeding the rear motor
+      // (panel only — no door cut line on the clean flank).
       addTrim(0.62, 0.3, 0.08, -0.92, s.bodyTop - 0.3, flankZ + side * 0.01, carbon, -0.22);
-      addTrim(0.5, 0.07, 0.09, -0.92, s.bodyTop - 0.13, flankZ + side * 0.02, chrome, -0.22);
       // Carbon side skirt blade.
       addTrim(s.wheelbase + 0.3, 0.13, 0.12, 0, s.clearance + 0.01, flankZ + side * 0.03, carbon);
     }
@@ -1524,10 +1479,6 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
       addTrim(s.wheelbase + 0.25, 0.09, 0.26, 0, s.clearance - 0.04, side * (s.width / 2 + 0.09), dark);
       for (const bx of [s.wheelbase / 2 - 0.25, -s.wheelbase / 2 + 0.25]) {
         addTrim(0.12, 0.16, 0.18, bx, s.clearance + 0.05, side * (s.width / 2 + 0.02), dark);
-      }
-      // Exposed door hinges.
-      for (const hx of [0.42, -0.52]) {
-        addTrim(0.09, 0.12, 0.06, hx, s.bodyTop - 0.34, side * (s.width / 2 + 0.01), 0x3a4046);
       }
     }
     for (let i = -2; i <= 2; i++) {
@@ -1681,6 +1632,293 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
   return geos;
 }
 
+// ---- Rim face patterns -------------------------------------------------------
+// Every car wears its own procedurally drawn rim face: a canvas texture on
+// a disc just outside the spokes, parented into the spin node so the
+// pattern rotates with the wheel and stays readable at speed. Nine cars,
+// nine faces: sharingan tomoe, rinnegan rings, pentagram, swirl vortex,
+// honeycomb, blade spokes, snowflake, taiji, gear.
+
+type WheelPattern =
+  | "pentagram"
+  | "gear"
+  | "swirl"
+  | "taiji"
+  | "rinnegan"
+  | "honeycomb"
+  | "blade"
+  | "snowflake"
+  | "sharingan";
+
+const WHEEL_PATTERN: Record<CarId, WheelPattern> = {
+  simon: "pentagram",
+  fangchengbao: "gear",
+  seal: "swirl",
+  han: "taiji",
+  qinplus: "rinnegan",
+  songplus: "honeycomb",
+  yuanplus: "blade",
+  seagull: "snowflake",
+  yangwangu9: "sharingan",
+};
+
+function drawWheelPattern(g: CanvasRenderingContext2D, pattern: WheelPattern): void {
+  const C = 128;
+  const disc = (x: number, y: number, r: number, fill: string | CanvasGradient) => {
+    g.beginPath();
+    g.arc(x, y, r, 0, Math.PI * 2);
+    g.fillStyle = fill;
+    g.fill();
+  };
+  const ring = (r: number, w: number, stroke: string) => {
+    g.beginPath();
+    g.arc(C, C, r, 0, Math.PI * 2);
+    g.lineWidth = w;
+    g.strokeStyle = stroke;
+    g.stroke();
+  };
+  const radial = (inner: string, outer: string) => {
+    const gr = g.createRadialGradient(C, C, 8, C, C, C);
+    gr.addColorStop(0, inner);
+    gr.addColorStop(1, outer);
+    return gr;
+  };
+  const spoke = (count: number, draw: (i: number) => void) => {
+    for (let i = 0; i < count; i++) {
+      g.save();
+      g.translate(C, C);
+      g.rotate((i / count) * Math.PI * 2);
+      draw(i);
+      g.restore();
+    }
+  };
+
+  // Shared rim base under every face.
+  disc(C, C, C, radial("#3a4149", "#14181d"));
+
+  switch (pattern) {
+    case "sharingan": {
+      // 写轮眼: red iris, black ring + pupil, three tomoe.
+      disc(C, C, 114, radial("#e01a22", "#7a060d"));
+      ring(88, 8, "#16090b");
+      disc(C, C, 27, "#16090b");
+      spoke(3, () => {
+        g.translate(0, -58);
+        g.rotate(Math.PI / 2);
+        g.fillStyle = "#16090b";
+        g.beginPath();
+        g.arc(0, 0, 16, 0, Math.PI * 2);
+        g.fill();
+        g.beginPath();
+        g.moveTo(9, -13);
+        g.quadraticCurveTo(36, -8, 32, 24);
+        g.quadraticCurveTo(17, 8, 1, 15);
+        g.closePath();
+        g.fill();
+      });
+      break;
+    }
+    case "rinnegan": {
+      // 轮回眼: lavender iris, concentric rings; dots so rotation reads.
+      disc(C, C, 114, radial("#cbbfdd", "#8d7ba8"));
+      for (const r of [96, 74, 52, 32]) ring(r, 7, "#4a3a63");
+      spoke(6, () => disc(0, -85, 7, "#4a3a63"));
+      disc(C, C, 15, "#3a2c50");
+      break;
+    }
+    case "pentagram": {
+      disc(C, C, 114, radial("#232c4a", "#10162a"));
+      ring(98, 6, "#f5c518");
+      g.beginPath();
+      for (let i = 0; i <= 5; i++) {
+        const a = -Math.PI / 2 + (i * 4 * Math.PI) / 5;
+        const x = C + Math.cos(a) * 86;
+        const y = C + Math.sin(a) * 86;
+        if (i === 0) g.moveTo(x, y);
+        else g.lineTo(x, y);
+      }
+      g.lineWidth = 10;
+      g.lineJoin = "round";
+      g.strokeStyle = "#f5c518";
+      g.stroke();
+      disc(C, C, 14, "#f5c518");
+      disc(C, C, 6, "#10162a");
+      break;
+    }
+    case "swirl": {
+      // 旋风涡纹: six curved turbine blades over deep teal.
+      disc(C, C, 114, radial("#0e5a6d", "#07303d"));
+      spoke(6, (i) => {
+        g.beginPath();
+        g.moveTo(0, 0);
+        g.quadraticCurveTo(54, -40, 98, -8);
+        g.quadraticCurveTo(50, 18, 0, 0);
+        g.fillStyle = i % 2 ? "rgba(127,231,220,0.92)" : "rgba(232,255,251,0.95)";
+        g.fill();
+      });
+      disc(C, C, 21, "#e8fffb");
+      disc(C, C, 10, "#0e5a6d");
+      break;
+    }
+    case "honeycomb": {
+      disc(C, C, 114, radial("#4a3208", "#241a04"));
+      g.save();
+      g.beginPath();
+      g.arc(C, C, 112, 0, Math.PI * 2);
+      g.clip();
+      const hr = 21;
+      const hex = (x: number, y: number, fill: string | null) => {
+        g.beginPath();
+        for (let i = 0; i < 6; i++) {
+          const a = (i / 6) * Math.PI * 2 + Math.PI / 6;
+          const px = x + Math.cos(a) * hr;
+          const py = y + Math.sin(a) * hr;
+          if (i === 0) g.moveTo(px, py);
+          else g.lineTo(px, py);
+        }
+        g.closePath();
+        if (fill) {
+          g.fillStyle = fill;
+          g.fill();
+        }
+        g.lineWidth = 5;
+        g.strokeStyle = "#ffb703";
+        g.stroke();
+      };
+      for (let row = -4; row <= 4; row++) {
+        for (let col = -4; col <= 4; col++) {
+          const x = C + col * hr * 1.74 + (row % 2 ? hr * 0.87 : 0);
+          const y = C + row * hr * 1.5;
+          hex(x, y, row === 0 && col === 0 ? "#ffb703" : "rgba(255,183,3,0.13)");
+        }
+      }
+      g.restore();
+      break;
+    }
+    case "blade": {
+      // 刀锋辐条: five swept silver blades, red hub ring.
+      disc(C, C, 114, radial("#2c333a", "#12161b"));
+      spoke(5, () => {
+        g.beginPath();
+        g.moveTo(12, -14);
+        g.lineTo(100, -32);
+        g.lineTo(108, -2);
+        g.lineTo(28, 17);
+        g.closePath();
+        g.fillStyle = "#dfe6ee";
+        g.fill();
+        g.beginPath();
+        g.moveTo(88, -27);
+        g.lineTo(100, -32);
+        g.lineTo(108, -2);
+        g.lineTo(96, -4);
+        g.closePath();
+        g.fillStyle = "#c8102e";
+        g.fill();
+      });
+      disc(C, C, 25, "#1a1f26");
+      ring(25, 4, "#c8102e");
+      disc(C, C, 8, "#dfe6ee");
+      break;
+    }
+    case "snowflake": {
+      disc(C, C, 114, radial("#1d4e6b", "#0d2c40"));
+      g.lineCap = "round";
+      spoke(6, () => {
+        g.strokeStyle = "#eaf7ff";
+        g.lineWidth = 9;
+        g.beginPath();
+        g.moveTo(0, -16);
+        g.lineTo(0, -100);
+        g.stroke();
+        g.lineWidth = 7;
+        for (const y of [-56, -80]) {
+          g.beginPath();
+          g.moveTo(0, y);
+          g.lineTo(-23, y - 21);
+          g.moveTo(0, y);
+          g.lineTo(23, y - 21);
+          g.stroke();
+        }
+        disc(0, -104, 7, "#bfe6ff");
+      });
+      disc(C, C, 17, "#bfe6ff");
+      disc(C, C, 8, "#1d4e6b");
+      break;
+    }
+    case "taiji": {
+      disc(C, C, 114, "#f4f1e8");
+      g.beginPath();
+      g.arc(C, C, 104, -Math.PI / 2, Math.PI / 2);
+      g.closePath();
+      g.fillStyle = "#20242a";
+      g.fill();
+      disc(C, C - 52, 52, "#20242a");
+      disc(C, C + 52, 52, "#f4f1e8");
+      disc(C, C - 52, 13, "#f4f1e8");
+      disc(C, C + 52, 13, "#20242a");
+      ring(104, 5, "#20242a");
+      break;
+    }
+    case "gear": {
+      // 齿轮: twelve teeth, lightening holes, orange hub.
+      spoke(12, () => {
+        g.fillStyle = "#9aa7b4";
+        g.fillRect(-13, -117, 26, 32);
+      });
+      disc(C, C, 97, radial("#c3ccd6", "#7d8896"));
+      ring(97, 5, "#5c6672");
+      spoke(5, () => disc(0, -58, 17, "#20262e"));
+      disc(C, C, 31, "#2c333a");
+      spoke(5, () => disc(0, -21, 5, "#d7dee6"));
+      disc(C, C, 13, "#ff7a2a");
+      break;
+    }
+  }
+
+  // Polished lip ring over the face edge, same on every car.
+  ring(120, 11, "#d7dee6");
+  ring(113, 3, "rgba(255,255,255,0.35)");
+}
+
+const wheelPatternMats = new Map<CarId, THREE.MeshStandardMaterial>();
+
+function wheelPatternMaterial(carId: CarId): THREE.MeshStandardMaterial {
+  let mat = wheelPatternMats.get(carId);
+  if (mat) return mat;
+  const canvas = document.createElement("canvas");
+  canvas.width = 256;
+  canvas.height = 256;
+  drawWheelPattern(canvas.getContext("2d")!, WHEEL_PATTERN[carId]);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.32, metalness: 0.25 });
+  wheelPatternMats.set(carId, mat);
+  return mat;
+}
+
+const wheelPatternGeos = new Map<CarId, THREE.BufferGeometry>();
+
+/** Pattern discs for both wheels of one axle, in wheel-pair space (hub at
+    origin), sitting just outside the spoke faces. */
+function wheelPatternPairGeo(carId: CarId): THREE.BufferGeometry {
+  let geo = wheelPatternGeos.get(carId);
+  if (geo) return geo;
+  const s = SHAPES[carId];
+  const tireWidth = s.offroad || carId === "simon" ? 0.44 : 0.34;
+  const discs: THREE.BufferGeometry[] = [];
+  for (const side of [-1, 1]) {
+    const d = new THREE.CircleGeometry(s.wheelR * 0.66, 36);
+    if (side < 0) d.rotateY(Math.PI);
+    d.translate(0, 0, side * (s.width / 2 - 0.12) + side * (tireWidth / 2 + 0.062));
+    discs.push(d);
+  }
+  geo = mergeParts(discs);
+  wheelPatternGeos.set(carId, geo);
+  return geo;
+}
+
 // ---- Simon GLB templates -----------------------------------------------------------
 
 const simonTemplates = new Map<CarId, Promise<THREE.Group>>();
@@ -1723,7 +1961,7 @@ function mergeByMaterial(parts: MergedPart[]): THREE.Mesh[] {
   return meshes;
 }
 
-function buildSimonTemplate(root: THREE.Object3D, targetLength: number): THREE.Group {
+function buildSimonTemplate(root: THREE.Object3D, targetLength: number, carId: CarId): THREE.Group {
   root.updateMatrixWorld(true);
   let chassis: THREE.Object3D | null = null;
   let wheelContainer: THREE.Object3D | null = null;
@@ -1788,6 +2026,29 @@ function buildSimonTemplate(root: THREE.Object3D, targetLength: number): THREE.G
   });
   const spinMeshes = mergeByMaterial(spinParts);
   const staticMeshes = mergeByMaterial(staticParts);
+  // Rim face pattern discs over the GLB wheels, sized from the spin
+  // geometry itself so they land on the outer tire faces; they join
+  // spinMeshes so the rear clone gets them too.
+  {
+    const spinBox = new THREE.Box3();
+    for (const mesh of spinMeshes) {
+      mesh.geometry.computeBoundingBox();
+      if (mesh.geometry.boundingBox) spinBox.union(mesh.geometry.boundingBox);
+    }
+    const size = spinBox.getSize(new THREE.Vector3());
+    const center = spinBox.getCenter(new THREE.Vector3());
+    const discR = (Math.min(size.x, size.y) / 2) * 0.64;
+    const discs: THREE.BufferGeometry[] = [];
+    for (const side of [-1, 1]) {
+      const d = new THREE.CircleGeometry(discR, 36);
+      if (side < 0) d.rotateY(Math.PI);
+      d.translate(center.x, center.y, side * (size.z / 2 + 0.012));
+      discs.push(d);
+    }
+    const patternMesh = new THREE.Mesh(mergeParts(discs), wheelPatternMaterial(carId));
+    patternMesh.userData.painted = false;
+    spinMeshes.push(patternMesh);
+  }
   const cloneMeshes = (meshes: THREE.Mesh[]) =>
     meshes.map((mesh) => {
       const copy = new THREE.Mesh(mesh.geometry, mesh.material);
@@ -1844,7 +2105,7 @@ function loadSimonTemplate(carId: CarId): Promise<THREE.Group> {
     const spec = carById(carId);
     pending = new GLTFLoader()
       .loadAsync(spec.glb!)
-      .then((gltf) => buildSimonTemplate(gltf.scene, spec.length));
+      .then((gltf) => buildSimonTemplate(gltf.scene, spec.length, carId));
     // A failed load may succeed later (network back); don't cache rejection.
     pending.catch(() => simonTemplates.delete(carId));
     simonTemplates.set(carId, pending);
@@ -1935,6 +2196,21 @@ export function createCar(colorHex: string, rawCarId: CarId = "seal"): CarVisual
     rearStatic.name = "wheelStaticRear";
     rearGroup.add(rearStatic);
     model.add(rearGroup);
+    // Rim face pattern discs ride inside the spin nodes, so the face
+    // rotates with the tire.
+    const patternGeo = wheelPatternPairGeo(carId);
+    const patternMat = wheelPatternMaterial(carId);
+    frontWheels.add(new THREE.Mesh(patternGeo, patternMat));
+    rearWheels.add(new THREE.Mesh(patternGeo, patternMat));
+    if (carId === "fangchengbao") {
+      // The tailgate spare wears the same gear face.
+      const spareFace = new THREE.Mesh(
+        new THREE.CircleGeometry(0.25, 32).rotateY(-Math.PI / 2),
+        patternMat,
+      );
+      spareFace.position.set(-shape.length / 2 - 0.36, 1.04, 0.18);
+      model.add(spareFace);
+    }
     spinNodes.push({ node: frontWheels, sign: 1 }, { node: rearWheels, sign: 1 });
     frontPivots.push(pivot);
     model.traverse((node) => {

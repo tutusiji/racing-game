@@ -16,7 +16,7 @@ import {
   type RemotePlayerState,
 } from "./game/engine";
 import { RaceNet, type MapId, type NetChannel, type NetPlayer, type NetStatus } from "./game/net";
-import { OBSTACLES, elevationAt, formatMs, track } from "./game/track";
+import { OBSTACLES, elevationAt, formatMs, trackAtFor, trackGeometryFor } from "./game/track";
 import { CARS, carById, resolveCarId, type CarId } from "./game/cars";
 import { MultiTouchTracker, type TouchSourceKind } from "./game/touchInput";
 
@@ -24,43 +24,107 @@ const FIELDS = actionFields<typeof Actions>();
 const EMOJIS = ["😀", "😡", "👍", "💨"];
 const EMOJI_LABELS = ["开心", "生气", "点赞", "加速"];
 
-// Minimap geometry is derived from the same baked spline the physics and
-// world renderer use, so the little circuit can never drift from the road.
-const MAP_BOUNDS = track.samples.reduce(
-  (b, s) => ({
-    minX: Math.min(b.minX, s.x),
-    maxX: Math.max(b.maxX, s.x),
-    minZ: Math.min(b.minZ, s.z),
-    maxZ: Math.max(b.maxZ, s.z),
-  }),
-  { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity },
-);
-const MAP_PAD = 9;
-function mapPoint(x: number, z: number): [number, number] {
-  const w = MAP_BOUNDS.maxX - MAP_BOUNDS.minX + MAP_PAD * 2;
-  const h = MAP_BOUNDS.maxZ - MAP_BOUNDS.minZ + MAP_PAD * 2;
-  return [
-    ((x - MAP_BOUNDS.minX + MAP_PAD) / w) * 100,
-    ((MAP_BOUNDS.maxZ - z + MAP_PAD) / h) * 100,
-  ];
+// Minimap / map-thumbnail geometry per map, derived from the same baked
+// splines the physics and world renderer use, so each little circuit
+// matches its road shape and can never drift from it.
+interface MapGeo {
+  path: string;
+  start: [number, number];
+  point: (x: number, z: number) => [number, number];
+  obstaclePoints: Array<{ x: number; y: number; kind: string }>;
+  mountainSegments: Array<{ d: string; stroke: string }>;
+  peakPoints: Array<[number, number]>;
 }
-const TRACK_MAP_PATH = track.samples
-  .filter((_, i) => i % 6 === 0)
-  .map((s, i) => {
-    const [x, y] = mapPoint(s.x, s.z);
-    return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
-  })
-  .join(" ") + " Z";
-const START_MAP_POINT = mapPoint(track.samples[0]!.x, track.samples[0]!.z);
 
-// Map-picker thumbnails: the same top-down circuit, dressed per map —
-// obstacle markers sit at their real (s, lateral) spots, and the
-// mountain road is tinted segment by segment with its real elevation.
-const OBSTACLE_MAP_POINTS = OBSTACLES.map((o) => {
-  const sm = track.at(o.s);
-  const [x, y] = mapPoint(sm.x + sm.nx * o.lateral, sm.z + sm.nz * o.lateral);
-  return { x, y, kind: o.kind };
-});
+function buildMapGeo(id: MapId): MapGeo {
+  const { samples, length } = trackGeometryFor(id);
+  const bounds = samples.reduce(
+    (b, s) => ({
+      minX: Math.min(b.minX, s.x),
+      maxX: Math.max(b.maxX, s.x),
+      minZ: Math.min(b.minZ, s.z),
+      maxZ: Math.max(b.maxZ, s.z),
+    }),
+    { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity },
+  );
+  const pad = 9;
+  const point = (x: number, z: number): [number, number] => {
+    const w = bounds.maxX - bounds.minX + pad * 2;
+    const h = bounds.maxZ - bounds.minZ + pad * 2;
+    return [
+      ((x - bounds.minX + pad) / w) * 100,
+      ((bounds.maxZ - z + pad) / h) * 100,
+    ];
+  };
+  const path =
+    samples
+      .filter((_, i) => i % 6 === 0)
+      .map((s, i) => {
+        const [x, y] = point(s.x, s.z);
+        return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ") + " Z";
+  const start = point(samples[0]!.x, samples[0]!.z);
+
+  // Obstacle markers at their real (s, lateral) spots on this circuit.
+  const obstaclePoints =
+    id === "obstacle"
+      ? OBSTACLES.map((o) => {
+          const sm = trackAtFor(id, o.frac * length);
+          const [x, y] = point(sm.x + sm.nx * o.lateral, sm.z + sm.nz * o.lateral);
+          return { x, y, kind: o.kind };
+        })
+      : [];
+
+  // Mountain road tinted segment by segment with its real elevation,
+  // plus markers on the highest crests.
+  const mountainSegments: MapGeo["mountainSegments"] = [];
+  const peakPoints: Array<[number, number]> = [];
+  if (id === "mountain") {
+    const step = 10;
+    const n = samples.length;
+    for (let i = 0; i < n; i += step) {
+      const a = samples[i]!;
+      const b = samples[(i + step) % n]!;
+      const [ax, ay] = point(a.x, a.z);
+      const [bx, by] = point(b.x, b.z);
+      const elev =
+        (elevationAt(a.s, "mountain", length) + elevationAt(b.s, "mountain", length)) / 2;
+      mountainSegments.push({
+        d: `M${ax.toFixed(1)},${ay.toFixed(1)} L${bx.toFixed(1)},${by.toFixed(1)}`,
+        stroke: elevationColor(elev),
+      });
+    }
+    const steps = 180;
+    const elevs = Array.from({ length: steps }, (_, i) =>
+      elevationAt((i / steps) * length, "mountain", length),
+    );
+    const maxima: Array<{ i: number; elev: number }> = [];
+    for (let i = 0; i < steps; i++) {
+      const e = elevs[i]!;
+      if (e < 9) continue;
+      let isMax = true;
+      for (let k = -6; k <= 6; k++) {
+        if (k !== 0 && elevs[(i + k + steps) % steps]! > e) {
+          isMax = false;
+          break;
+        }
+      }
+      if (isMax) maxima.push({ i, elev: e });
+    }
+    maxima.sort((a, b) => b.elev - a.elev);
+    for (const m of maxima) {
+      if (peakPoints.length >= 3) break;
+      const sm = trackAtFor(id, (m.i / steps) * length);
+      const pt = point(sm.x, sm.z);
+      if (peakPoints.every(([px, py]) => Math.hypot(px - pt[0], py - pt[1]) > 26)) {
+        peakPoints.push(pt);
+      }
+    }
+  }
+
+  return { path, start, point, obstaclePoints, mountainSegments, peakPoints };
+}
 
 function lerpColor(a: [number, number, number], b: [number, number, number], t: number): string {
   const c = a.map((v, i) => Math.round(v + (b[i]! - v) * t));
@@ -75,56 +139,11 @@ function elevationColor(elev: number): string {
     : lerpColor([141, 124, 104], [238, 243, 246], (t - 0.55) / 0.45);
 }
 
-const MOUNTAIN_MAP_SEGMENTS = (() => {
-  const segs: Array<{ d: string; stroke: string }> = [];
-  const step = 10;
-  const n = track.samples.length;
-  for (let i = 0; i < n; i += step) {
-    const a = track.samples[i]!;
-    const b = track.samples[(i + step) % n]!;
-    const [ax, ay] = mapPoint(a.x, a.z);
-    const [bx, by] = mapPoint(b.x, b.z);
-    const elev = (elevationAt(a.s, "mountain") + elevationAt(b.s, "mountain")) / 2;
-    segs.push({
-      d: `M${ax.toFixed(1)},${ay.toFixed(1)} L${bx.toFixed(1)},${by.toFixed(1)}`,
-      stroke: elevationColor(elev),
-    });
-  }
-  return segs;
-})();
-
-/** The highest crests of the mountain road, marked with little peaks. */
-const MOUNTAIN_PEAK_POINTS = (() => {
-  const L = track.length;
-  const steps = 180;
-  const elevs = Array.from({ length: steps }, (_, i) =>
-    elevationAt((i / steps) * L, "mountain"),
-  );
-  const maxima: Array<{ i: number; elev: number }> = [];
-  for (let i = 0; i < steps; i++) {
-    const e = elevs[i]!;
-    if (e < 9) continue;
-    let isMax = true;
-    for (let k = -6; k <= 6; k++) {
-      if (k !== 0 && elevs[(i + k + steps) % steps]! > e) {
-        isMax = false;
-        break;
-      }
-    }
-    if (isMax) maxima.push({ i, elev: e });
-  }
-  maxima.sort((a, b) => b.elev - a.elev);
-  const picked: Array<[number, number]> = [];
-  for (const m of maxima) {
-    if (picked.length >= 3) break;
-    const sm = track.at((m.i / steps) * L);
-    const pt = mapPoint(sm.x, sm.z);
-    if (picked.every(([px, py]) => Math.hypot(px - pt[0], py - pt[1]) > 26)) {
-      picked.push(pt);
-    }
-  }
-  return picked;
-})();
+const MAP_GEO: Record<MapId, MapGeo> = {
+  classic: buildMapGeo("classic"),
+  obstacle: buildMapGeo("obstacle"),
+  mountain: buildMapGeo("mountain"),
+};
 
 function loadSaved(key: string): string | null {
   try {
@@ -215,9 +234,9 @@ function sortRoster(players: NetPlayer[]): NetPlayer[] {
 }
 
 const MAP_CARDS: Array<{ id: MapId; name: string; desc: string }> = [
-  { id: "classic", name: "经典环形", desc: "平坦土路 · 纯拼速度" },
-  { id: "obstacle", name: "障碍赛", desc: "撞飞路障锥桶 · 跳台起飞" },
-  { id: "mountain", name: "山地赛", desc: "起伏坡道 · 上下山" },
+  { id: "classic", name: "经典肾形", desc: "葫芦弯道 · 平坦土路纯拼速度" },
+  { id: "obstacle", name: "障碍赛", desc: "S弯发夹弯 · 撞飞路障 · 跳台起飞" },
+  { id: "mountain", name: "山地赛", desc: "盘山弯道 · 起伏坡道上下山" },
 ];
 
 const MAP_THUMB_BG: Record<MapId, string> = {
@@ -230,6 +249,7 @@ const MAP_THUMB_BG: Record<MapId, string> = {
     grass, kerbed dirt road, start dot, plus each map's signature —
     real obstacle spots, or elevation-tinted road with peak markers. */
 function MapThumb({ id, selected }: { id: MapId; selected: boolean }) {
+  const geo = MAP_GEO[id];
   return (
     <span
       aria-hidden="true"
@@ -247,9 +267,9 @@ function MapThumb({ id, selected }: { id: MapId; selected: boolean }) {
           <circle cx="61" cy="39" r="3.4" />
         </g>
         {/* Kerb, then the road itself */}
-        <path d={TRACK_MAP_PATH} fill="none" stroke="#f5f1e6" strokeWidth="13" strokeLinejoin="round" opacity="0.85" />
+        <path d={geo.path} fill="none" stroke="#f5f1e6" strokeWidth="13" strokeLinejoin="round" opacity="0.85" />
         {id === "mountain" ? (
-          MOUNTAIN_MAP_SEGMENTS.map((seg, i) => (
+          geo.mountainSegments.map((seg, i) => (
             <path
               key={i}
               d={seg.d}
@@ -260,11 +280,11 @@ function MapThumb({ id, selected }: { id: MapId; selected: boolean }) {
             />
           ))
         ) : (
-          <path d={TRACK_MAP_PATH} fill="none" stroke="#c98d54" strokeWidth="10.5" strokeLinejoin="round" />
+          <path d={geo.path} fill="none" stroke="#c98d54" strokeWidth="10.5" strokeLinejoin="round" />
         )}
         {/* Centre dashes */}
         <path
-          d={TRACK_MAP_PATH}
+          d={geo.path}
           fill="none"
           stroke="#fff8e8"
           strokeWidth="1.3"
@@ -272,7 +292,7 @@ function MapThumb({ id, selected }: { id: MapId; selected: boolean }) {
           opacity="0.75"
         />
         {id === "obstacle" &&
-          OBSTACLE_MAP_POINTS.map((p, i) =>
+          geo.obstaclePoints.map((p, i) =>
             p.kind === "barrier" ? (
               <rect
                 key={i}
@@ -316,7 +336,7 @@ function MapThumb({ id, selected }: { id: MapId; selected: boolean }) {
             ),
           )}
         {id === "mountain" &&
-          MOUNTAIN_PEAK_POINTS.map(([x, y], i) => (
+          geo.peakPoints.map(([x, y], i) => (
             <polygon
               key={i}
               points={`${x},${y - 5.8} ${x - 5.4},${y + 4.2} ${x + 5.4},${y + 4.2}`}
@@ -328,8 +348,8 @@ function MapThumb({ id, selected }: { id: MapId; selected: boolean }) {
           ))}
         {/* Start / finish */}
         <circle
-          cx={START_MAP_POINT[0]}
-          cy={START_MAP_POINT[1]}
+          cx={geo.start[0]}
+          cy={geo.start[1]}
           r="2.6"
           fill="#ffffff"
           stroke="#101d28"
@@ -350,25 +370,33 @@ function rosterSig(players: NetPlayer[]): string {
     .join(";");
 }
 
-// Touch controls must show on any touch-capable device. Relying only on
-// the CSS (pointer: coarse) query hides them in some Android in-app
-// webviews that report a fine pointer, leaving no way to drive.
+// Is this a phone/tablet the player drives by touch? Touch controls and
+// auto-throttle follow this: mobile gets both (auto-throttle default
+// on), PC gets neither (manual W/arrow throttle, no auto-throttle
+// switch). A coarse primary pointer is decisive. Touch points alone
+// are not: some Android in-app webviews report a fine pointer on a
+// phone (must still count as mobile, or there is no way to drive),
+// while a touchscreen laptop reports touch points with a mouse as the
+// primary pointer on a large screen (must count as PC). Screen size
+// separates those two.
 function detectTouch(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    (window.matchMedia("(pointer: coarse)").matches ||
-      navigator.maxTouchPoints > 0 ||
-      "ontouchstart" in window)
-  );
+  if (typeof window === "undefined") return false;
+  if (window.matchMedia("(pointer: coarse)").matches) return true;
+  const touchPoints = navigator.maxTouchPoints > 0 || "ontouchstart" in window;
+  if (!touchPoints) return false;
+  return Math.min(window.screen.width, window.screen.height) <= 540;
 }
 
-/** Horizontal strip scrolling: arrow buttons + vertical-wheel-to-
-    horizontal on desktop; native touch swipe (overflow-x auto,
-    touch-pan-x) on mobile. Deliberately NO mouse-drag scrolling and
-    NO pointer/click interception on the strip: earlier drag handling
-    (pointer capture + click suppression) repeatedly swallowed plain
-    clicks on PC Chrome so cards never selected. Card buttons keep
-    their native onClick and nothing here touches pointer events. */
+/** Horizontal strip scrolling: press-and-drag (mouse/pen), native touch
+    swipe, side arrows and vertical-wheel-to-horizontal.
+    The drag only engages after the pointer moves past an 8px threshold
+    and pointer capture is taken only at that moment — a plain click
+    (press + release in place, however shaky) is never captured,
+    intercepted or suppressed, so card onClick always selects. Only the
+    click trailing a real drag is swallowed, via a one-shot capture
+    listener armed on drag end. Touch pointers are left to native
+    overflow scrolling (touch-pan-x), which cancels pointer events and
+    suppresses the trailing click itself; a light tap stays a click. */
 function useStripScroll(active: boolean) {
   const ref = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState({ left: false, right: true });
@@ -399,10 +427,103 @@ function useStripScroll(active: boolean) {
       el.scrollLeft = next;
     };
     el.addEventListener("wheel", onWheel, { passive: false });
+
+    interface Drag {
+      id: number;
+      startX: number;
+      startScroll: number;
+      engaged: boolean;
+      lastX: number;
+      lastT: number;
+      velocity: number;
+    }
+    let drag: Drag | null = null;
+    let suppressClickUntil = 0;
+    let momentumRaf = 0;
+    const stopMomentum = () => {
+      if (momentumRaf) cancelAnimationFrame(momentumRaf);
+      momentumRaf = 0;
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.pointerType === "touch") return;
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      stopMomentum();
+      drag = {
+        id: e.pointerId,
+        startX: e.clientX,
+        startScroll: el.scrollLeft,
+        engaged: false,
+        lastX: e.clientX,
+        lastT: performance.now(),
+        velocity: 0,
+      };
+    };
+    const onPointerMove = (e: PointerEvent) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const dx = e.clientX - drag.startX;
+      if (!drag.engaged) {
+        if (Math.abs(dx) <= 8) return;
+        drag.engaged = true;
+        el.setPointerCapture(e.pointerId);
+        el.style.scrollSnapType = "none";
+        el.style.cursor = "grabbing";
+      }
+      e.preventDefault();
+      const now = performance.now();
+      const dt = Math.max(1, now - drag.lastT);
+      drag.velocity = ((drag.lastX - e.clientX) / dt) * 16;
+      drag.lastX = e.clientX;
+      drag.lastT = now;
+      el.scrollLeft = drag.startScroll - dx;
+    };
+    const endDrag = (e: PointerEvent) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const wasEngaged = drag.engaged;
+      const velocity = drag.velocity;
+      drag = null;
+      if (!wasEngaged) return;
+      el.style.scrollSnapType = "";
+      el.style.cursor = "";
+      suppressClickUntil = performance.now() + 350;
+      if (
+        Math.abs(velocity) > 1 &&
+        !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      ) {
+        let v = velocity;
+        const step = () => {
+          v *= 0.94;
+          if (Math.abs(v) < 0.4) {
+            momentumRaf = 0;
+            return;
+          }
+          el.scrollLeft += v;
+          momentumRaf = requestAnimationFrame(step);
+        };
+        momentumRaf = requestAnimationFrame(step);
+      }
+    };
+    const onClickCapture = (e: MouseEvent) => {
+      if (performance.now() < suppressClickUntil) {
+        e.preventDefault();
+        e.stopPropagation();
+        suppressClickUntil = 0;
+      }
+    };
+    el.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", endDrag);
+    window.addEventListener("pointercancel", endDrag);
+    el.addEventListener("click", onClickCapture, true);
     const ro = new ResizeObserver(syncEdges);
     ro.observe(el);
     return () => {
       el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", endDrag);
+      window.removeEventListener("pointercancel", endDrag);
+      el.removeEventListener("click", onClickCapture, true);
+      stopMomentum();
       ro.disconnect();
     };
   }, [active, syncEdges]);
@@ -440,7 +561,7 @@ export function App() {
   const [carId, setCarId] = useState<CarId>(() => initialCarPick().carId);
   const [color, setColor] = useState(() => initialCarPick().color);
   // Screen + independent panels: home (main interface, not in a room),
-  // lobby (in a room, waiting), race. The garage （选车/换车） and room
+  // lobby (in a room, waiting), race. The garage （选车） and room
   // （开房间/加入房间） panels open and close independently of each
   // other and of the room connection — changing car in the lobby
   // never leaves the room. panel=null shows the main entries (home)
@@ -476,14 +597,15 @@ export function App() {
   // WebSocket fallback otherwise. Shown in the HUD status panel.
   const [netChannel, setNetChannel] = useState<NetChannel>("ws");
   const [isTouch] = useState(detectTouch);
-  // Mobile auto-throttle (default on): no throttle button to hold, so
-  // the right thumb can stay on the big nitro button; brake overrides
-  // it and releasing brake resumes. Persisted; turning it off in the
-  // garage brings the throttle button back. PC keyboard is untouched:
-  // the setting only takes effect on touch devices.
+  // Auto-throttle is mobile-only, default ON there: no throttle button
+  // to hold, right thumb steers, left thumb owns nitro/brake; brake
+  // overrides it and releasing brake resumes. Persisted, toggleable in
+  // the garage (switch renders on touch devices only). PC never
+  // auto-runs: manual W/arrow throttle, no switch, and a desktop
+  // session never overwrites the saved mobile preference.
   const [autoThrottle, setAutoThrottle] = useState(() => {
     const saved = loadSaved("race-auto-throttle");
-    return saved != null ? saved === "1" : detectTouch();
+    return saved != null ? saved === "1" : isTouch;
   });
   const autoThrottleActive = isTouch && autoThrottle;
   const nicknameEdited = useRef(loadSaved("race-nickname") != null);
@@ -1106,6 +1228,18 @@ export function App() {
           {paused ? "继续" : "暂停"}
         </UtilityButton>
       )}
+      {step === "race" && phase !== "finished" && (
+        <UtilityButton
+          label="复原到赛道中央（R）"
+          onClick={() => {
+            gameRef.current?.ensureAudio();
+            gameRef.current?.respawn();
+          }}
+        >
+          <Icon name="restart" className="h-4 w-4 text-[#45ddff]" />
+          复原
+        </UtilityButton>
+      )}
       {/* No change-car / change-map entries while driving: both are
           pre-race (main interface / waiting lobby) only. */}
       <UtilityButton label="切换视角" onClick={() => gameRef.current?.toggleCamera()}>
@@ -1256,7 +1390,7 @@ export function App() {
                 </div>
               </div>
 
-              <MiniMap racers={racers} />
+              <MiniMap racers={racers} mapId={mapId} />
               </div>
             </div>
 
@@ -1420,7 +1554,7 @@ export function App() {
         </div>
       )}
 
-      {/* Emoji + horn. Portrait: column above the pedal cluster.
+      {/* Emoji + horn. Portrait: column above the steering pair.
           Landscape/desktop: row along the bottom centre, clear of both
           thumb clusters. pointerdown (not click) so they fire instantly
           while the other thumb steers or holds nitro. */}
@@ -1479,7 +1613,7 @@ export function App() {
         <TouchControls gameRef={gameRef} autoThrottle={autoThrottleActive} />
       )}
 
-      {/* Main sheet: three independent panels — garage （选车/换车）,
+      {/* Main sheet: three independent panels — garage （选车）,
           map （选地图） and room （开房间/加入房间） — over the main
           interface / lobby.
           The 3D preview is the game scene itself, orbiting the
@@ -1492,7 +1626,7 @@ export function App() {
               <div className="min-w-0">
                 <p className="text-[10px] font-black tracking-[0.24em] text-[#b8f135]">
                   {panel === "garage"
-                    ? "GARAGE · 选车 / 换车"
+                    ? "GARAGE · 选车"
                     : panel === "map"
                       ? "MAP · 选地图"
                       : panel === "room"
@@ -1560,7 +1694,7 @@ export function App() {
               <button
                 type="button"
                 aria-pressed={panel === "garage"}
-                aria-label="选车 / 换车"
+                aria-label="选车"
                 className={`race-btn flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-[13px] font-black ${
                   panel === "garage"
                     ? "bg-gradient-to-r from-[#ff6a2b] to-[#f04424] text-white shadow-[0_6px_16px_rgba(232,69,44,0.35)]"
@@ -1569,7 +1703,7 @@ export function App() {
                 onClick={() => setPanel(panel === "garage" ? null : "garage")}
               >
                 <Icon name="car" className="h-4.5 w-4.5 shrink-0" />
-                选车 / 换车
+                选车
               </button>
               <button
                 type="button"
@@ -1660,7 +1794,7 @@ export function App() {
                     onClick={openGarage}
                   >
                     <Icon name="car" className="h-5 w-5 text-[#ffc93c]" />
-                    选车 / 换车
+                    选车
                   </button>
                   <button
                     type="button"
@@ -1764,7 +1898,7 @@ export function App() {
               </button>
               <div key={spec.id} className="race-toast-in min-w-0 flex-1 text-center">
                 <p className="truncate text-[10px] font-black tracking-[0.18em] text-white/42 uppercase">
-                  {spec.brand} · {String(carIndex + 1).padStart(2, "0")} / {String(CARS.length).padStart(2, "0")}
+                  {spec.brand} · {spec.wheel}轮毂 · {String(carIndex + 1).padStart(2, "0")} / {String(CARS.length).padStart(2, "0")}
                 </p>
                 <h1 className="mt-0.5 truncate text-[1.15rem] leading-tight font-black sm:text-[1.25rem] tracking-wide">
                   {spec.name}
@@ -1819,15 +1953,15 @@ export function App() {
             </div>
             </div>
 
-            {/* Horizontal snap strip: native touch swipe on mobile; on PC
-                the side arrows or mouse wheel scroll it. No pointer
-                handlers here — card clicks must stay native. touch-pan-x
-                keeps the swipe from scrolling the sheet. */}
+            {/* Horizontal snap strip: press-and-drag or wheel/arrows on
+                PC, native touch swipe on mobile (touch-pan-x keeps the
+                swipe from scrolling the sheet). Drag engages only past
+                an 8px threshold, so a plain click always selects. */}
             <div className="relative">
               <div
                 ref={carStrip.ref}
                 onScroll={carStrip.onScroll}
-                className="no-scrollbar -mx-2.5 mt-1.5 flex snap-x snap-proximity gap-1.5 overflow-x-auto overscroll-x-contain px-2.5 pt-1 pb-1 touch-pan-x select-none sm:-mx-3 sm:px-3"
+                className="no-scrollbar -mx-2.5 mt-1.5 flex cursor-grab snap-x snap-proximity gap-1.5 overflow-x-auto overscroll-x-contain px-2.5 pt-1 pb-1 touch-pan-x select-none sm:-mx-3 sm:px-3"
                 role="listbox"
                 aria-label="车库车型列表"
               >
@@ -1952,7 +2086,7 @@ export function App() {
                   </p>
                   <p className="mt-0.5 truncate text-[10px] leading-tight font-semibold text-white/48">
                     {autoThrottle
-                      ? "免按油门，右手专心氮气和刹车"
+                      ? "免按油门，右手大方向键转向，左手氮气刹车"
                       : "显示油门按钮，按住才前进"}
                   </p>
                 </div>
@@ -2002,8 +2136,8 @@ export function App() {
               {isTouch ? (
                 <p className="text-[11px] leading-relaxed font-semibold text-white/48 max-sm:hidden">
                   {autoThrottleActive
-                    ? "横滑选车 · 自动油门，右手按氮气/刹车 · 横屏更宽"
-                    : "横滑选车 · 左手转向右手油门可同时按 · 横屏更宽"}
+                    ? "横滑选车 · 自动油门，右手转向左手氮气/刹车 · 横屏更宽"
+                    : "横滑选车 · 右手转向左手油门可同时按 · 横屏更宽"}
                 </p>
               ) : (
                 <p className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1.5 text-[11px] font-semibold text-white/48">
@@ -2040,7 +2174,7 @@ export function App() {
                     className="race-btn shrink-0 rounded-full bg-white/8 px-2.5 py-1 text-[11px] font-black text-white/82 hover:bg-white/14"
                     onClick={openGarage}
                   >
-                    选车 / 换车
+                    选车
                   </button>
                 </div>
 
@@ -2506,18 +2640,20 @@ export function App() {
                 autoThrottleActive ? (
                   <>
                     <HelpRow keys={["自动油门"]} text="GO 后自动全油门，不用按油门" />
-                    <HelpRow keys={["◀", "▶"]} text="左下转向" />
-                    <HelpRow keys={["氮气"]} text="右下大按钮，按住加速" />
+                    <HelpRow keys={["◀", "▶"]} text="右下大方向键转向" />
+                    <HelpRow keys={["氮气"]} text="左下大按钮，按住加速" />
                     <HelpRow keys={["刹车"]} text="按住减速，停稳继续按倒车，松开自动加速" />
                     <HelpRow keys={["跳", "喇叭"]} text="跳跃、按喇叭和发表情" />
+                    <HelpRow keys={["复原"]} text="左侧按钮，落回赛道中央" />
                     <HelpRow keys={["拖拽"]} text="转动视角；横屏视野更宽" />
                   </>
                 ) : (
                   <>
-                    <HelpRow keys={["◀", "▶"]} text="左下转向，可与油门同时按住" />
+                    <HelpRow keys={["◀", "▶"]} text="右下大方向键转向，可与油门同时按住" />
                     <HelpRow keys={["油门", "刹车"]} text="前进、刹车与倒车" />
                     <HelpRow keys={["氮气"]} text="按住并同时踩油门加速" />
                     <HelpRow keys={["跳", "喇叭"]} text="跳跃、按喇叭和发表情" />
+                    <HelpRow keys={["复原"]} text="左侧按钮，落回赛道中央" />
                     <HelpRow keys={["拖拽"]} text="转动视角；横屏视野更宽" />
                   </>
                 )
@@ -2527,7 +2663,7 @@ export function App() {
                   <HelpRow keys={["Shift"]} text="加速（氮气）" />
                   <HelpRow keys={["空格"]} text="跳跃" />
                   <HelpRow keys={["H", "1–4"]} text="喇叭与表情气泡" />
-                  <HelpRow keys={["R", "C"]} text="回到赛道、切换视角" />
+                  <HelpRow keys={["R", "C"]} text="复原落回赛道中央、切换视角" />
                   <HelpRow keys={["拖拽"]} text="转动视角" />
                 </>
               )}
@@ -2785,7 +2921,8 @@ function RankBadge({ rank, large = false }: { rank: number; large?: boolean }) {
   );
 }
 
-function MiniMap({ racers }: { racers: RacerRow[] }) {
+function MiniMap({ racers, mapId }: { racers: RacerRow[]; mapId: MapId }) {
+  const geo = MAP_GEO[mapId];
   return (
     <div className="relative mt-2 overflow-hidden rounded-xl border border-white/13 bg-[rgba(10,14,24,0.45)] shadow-[inset_0_1px_0_rgba(255,255,255,0.09),inset_0_-18px_30px_rgba(0,0,0,0.22)] max-lg:landscape:hidden">
       <div className="absolute top-1.5 left-2 z-10 flex items-center gap-1 text-[8px] font-black tracking-[0.18em] text-white/42">
@@ -2807,14 +2944,14 @@ function MiniMap({ racers }: { racers: RacerRow[] }) {
             </feMerge>
           </filter>
         </defs>
-        <path d={TRACK_MAP_PATH} fill="rgba(126,200,80,0.08)" stroke="rgba(255,255,255,0.16)" strokeWidth="7" strokeLinejoin="round" />
-        <path d={TRACK_MAP_PATH} fill="none" stroke="rgba(5,15,22,0.72)" strokeWidth="4.8" strokeLinejoin="round" />
-        <path d={TRACK_MAP_PATH} fill="none" stroke="#f7f3e8" strokeWidth="1.15" strokeDasharray="3.2 2.4" strokeLinejoin="round" opacity="0.82" />
-        <circle cx={START_MAP_POINT[0]} cy={START_MAP_POINT[1]} r="2.3" fill="#ffc93c" stroke="#07131d" strokeWidth="0.8" />
+        <path d={geo.path} fill="rgba(126,200,80,0.08)" stroke="rgba(255,255,255,0.16)" strokeWidth="7" strokeLinejoin="round" />
+        <path d={geo.path} fill="none" stroke="rgba(5,15,22,0.72)" strokeWidth="4.8" strokeLinejoin="round" />
+        <path d={geo.path} fill="none" stroke="#f7f3e8" strokeWidth="1.15" strokeDasharray="3.2 2.4" strokeLinejoin="round" opacity="0.82" />
+        <circle cx={geo.start[0]} cy={geo.start[1]} r="2.3" fill="#ffc93c" stroke="#07131d" strokeWidth="0.8" />
         {racers
           .filter((r) => !r.isSelf)
           .map((r) => {
-            const [x, y] = mapPoint(r.x, r.z);
+            const [x, y] = geo.point(r.x, r.z);
             return (
               <circle
                 key={r.id}
@@ -2831,7 +2968,7 @@ function MiniMap({ racers }: { racers: RacerRow[] }) {
         {racers
           .filter((r) => r.isSelf)
           .map((r) => {
-            const [x, y] = mapPoint(r.x, r.z);
+            const [x, y] = geo.point(r.x, r.z);
             const deg = (-r.heading * 180) / Math.PI;
             return (
               <g key={r.id} transform={`translate(${x} ${y}) rotate(${deg})`} filter="url(#race-map-glow)">
@@ -2968,8 +3105,8 @@ function TouchControls({
   autoThrottle,
 }: {
   gameRef: React.RefObject<Game | null>;
-  /** Auto-throttle on: no throttle button, nitro takes its big
-      84px spot so the right thumb never has to hold two buttons. */
+  /** Auto-throttle on: no throttle button; nitro is the left thumb's
+      big button while the right thumb only steers. */
   autoThrottle: boolean;
 }) {
   // Touch Events are attached natively (non-passive) as the primary touch
@@ -3182,47 +3319,31 @@ function TouchControls({
         : "race-glass text-white shadow-[0_16px_34px_rgba(3,12,19,0.34),inset_0_1px_0_rgba(255,255,255,0.18)]"
     } ${extra}`;
 
+  // Mobile-first layout: the RIGHT thumb steers on two extra-large
+  // translucent buttons; the LEFT thumb owns nitro / brake / jump (and
+  // throttle in manual mode), so steering and boosting never fight for
+  // the same finger. Sizes clamp with vw/vh so portrait and landscape
+  // phones both fit without covering the road; landscape flattens the
+  // action cluster into one row under the cockpit HUD.
+  const steerBtn = (key: "left" | "right") =>
+    `race-btn race-touch-control flex h-[clamp(5.25rem,min(23vw,27vh),6.25rem)] w-[clamp(5.25rem,min(23vw,27vh),6.25rem)] flex-col items-center justify-center rounded-full border backdrop-blur-md select-none ${
+      pressed[key]
+        ? "scale-95 border-[#ffe08a]/85 bg-gradient-to-b from-[#ffe08a]/92 to-[#ff9f2e]/92 text-[#2a1a05] shadow-[0_0_34px_rgba(255,180,50,0.6),inset_0_1px_0_rgba(255,255,255,0.65)]"
+        : "border-white/32 bg-[rgba(8,16,26,0.40)] text-white shadow-[0_14px_30px_rgba(3,12,19,0.30),inset_0_1px_0_rgba(255,255,255,0.22)]"
+    }`;
+
   return (
-    <div ref={rootRef} className="race-touch-control pb-safe pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-end justify-between p-2.5 sm:p-3">
-      {/* Left thumb: steering */}
-      <div className="race-touch-control pointer-events-auto flex gap-2.5">
-        <button
-          type="button"
-          aria-label="左转"
-          aria-pressed={!!pressed.left}
-          data-control="left"
-          data-pressed={pressed.left ? "true" : undefined}
-          className={`${btn("left")} h-[4.25rem] w-[4.25rem] flex-col rounded-full`}
-          {...hold("left")}
-        >
-          <Icon name="chevronLeft" className="h-8 w-8" />
-          <span className="-mt-1 text-[9px] font-black tracking-widest opacity-62">左转</span>
-        </button>
-        <button
-          type="button"
-          aria-label="右转"
-          aria-pressed={!!pressed.right}
-          data-control="right"
-          data-pressed={pressed.right ? "true" : undefined}
-          className={`${btn("right")} h-[4.25rem] w-[4.25rem] flex-col rounded-full`}
-          {...hold("right")}
-        >
-          <Icon name="chevronRight" className="h-8 w-8" />
-          <span className="-mt-1 text-[9px] font-black tracking-widest opacity-62">右转</span>
-        </button>
-      </div>
-      {/* Right thumb: two rows so portrait width fits. Auto-throttle
-          (default): jump above, brake + big nitro below — nitro sits
-          in the old 84px throttle spot, biggest and outermost, so it
-          is the only button the right thumb has to hold. Manual mode
-          restores jump/boost above and brake/throttle below. */}
-      <div className="race-touch-control pointer-events-auto flex flex-col items-end gap-2.5">
-        <div className="flex gap-2.5">
+    <div ref={rootRef} className="race-touch-control pb-safe pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-end justify-between gap-2 p-2.5 sm:p-3">
+      {/* Left thumb: actions. Auto-throttle (default): jump above,
+          brake + big nitro below. Manual mode adds boost above and
+          swaps nitro for the throttle pedal. Landscape: one flat row. */}
+      <div className="race-touch-control pointer-events-auto flex flex-col items-start gap-2.5 landscape:flex-row landscape:items-end">
+        <div className="flex gap-2.5 landscape:flex-col">
           <button
             type="button"
             aria-label="跳跃"
             data-control="jump"
-            className="race-glass race-btn race-touch-control flex h-16 w-16 flex-col items-center justify-center rounded-full text-white select-none active:scale-95 active:border-[#ffe08a]/80 active:bg-[#ffc93c] active:text-[#2a1a05]"
+            className="race-btn race-touch-control flex h-[clamp(3.5rem,min(15vw,17vh),4rem)] w-[clamp(3.5rem,min(15vw,17vh),4rem)] flex-col items-center justify-center rounded-full border border-white/28 bg-[rgba(8,16,26,0.42)] text-white shadow-[0_12px_26px_rgba(3,12,19,0.3),inset_0_1px_0_rgba(255,255,255,0.18)] backdrop-blur-md select-none active:scale-95 active:border-[#ffe08a]/80 active:bg-[#ffc93c] active:text-[#2a1a05]"
             onPointerDown={(e) => {
               e.preventDefault();
               jumpOnce();
@@ -3240,7 +3361,7 @@ function TouchControls({
               aria-pressed={!!pressed.boost}
               data-control="boost"
               data-pressed={pressed.boost ? "true" : undefined}
-              className={`${btn("boost", pressed.boost ? "" : "text-[#d8ff8a]")} h-16 w-16 flex-col rounded-full`}
+              className={`${btn("boost", pressed.boost ? "" : "text-[#d8ff8a]")} h-[clamp(3.5rem,min(15vw,17vh),4rem)] w-[clamp(3.5rem,min(15vw,17vh),4rem)] flex-col rounded-full backdrop-blur-md`}
               {...hold("boost")}
             >
               <span className="text-sm leading-none">氮气</span>
@@ -3255,7 +3376,7 @@ function TouchControls({
             aria-pressed={!!pressed.down}
             data-control="down"
             data-pressed={pressed.down ? "true" : undefined}
-            className={`${btn("down")} h-[4.25rem] w-[4.25rem] flex-col rounded-[1.45rem]`}
+            className={`${btn("down")} h-[clamp(4rem,min(18vw,20vh),4.75rem)] w-[clamp(4rem,min(18vw,20vh),4.75rem)] flex-col rounded-[1.45rem] backdrop-blur-md`}
             {...hold("down")}
           >
             <span className="text-base leading-none">刹车</span>
@@ -3268,10 +3389,10 @@ function TouchControls({
               aria-pressed={!!pressed.boost}
               data-control="boost"
               data-pressed={pressed.boost ? "true" : undefined}
-              className={`race-btn race-touch-control flex h-[5.25rem] w-[5.25rem] flex-col items-center justify-center rounded-[1.65rem] font-black select-none ${
+              className={`race-btn race-touch-control flex h-[clamp(4.75rem,min(21vw,24vh),5.5rem)] w-[clamp(4.75rem,min(21vw,24vh),5.5rem)] flex-col items-center justify-center rounded-[1.65rem] font-black select-none ${
                 pressed.boost
                   ? "scale-95 border border-[#ffe08a]/85 bg-gradient-to-b from-[#ffe08a] to-[#ff9f2e] text-[#2a1a05] shadow-[0_0_34px_rgba(255,180,50,0.64),inset_0_1px_0_rgba(255,255,255,0.68)]"
-                  : "border border-[#d8ff8a]/70 bg-gradient-to-br from-[#b8f135] via-[#7ee83a] to-[#2ec4b6] text-[#12260a] shadow-[0_14px_32px_rgba(120,220,60,0.42),inset_0_1px_0_rgba(255,255,255,0.55),inset_0_-2px_0_rgba(20,60,10,0.25)]"
+                  : "border border-[#d8ff8a]/70 bg-gradient-to-br from-[#b8f135]/92 via-[#7ee83a]/92 to-[#2ec4b6]/92 text-[#12260a] shadow-[0_14px_32px_rgba(120,220,60,0.42),inset_0_1px_0_rgba(255,255,255,0.55),inset_0_-2px_0_rgba(20,60,10,0.25)] backdrop-blur-md"
               }`}
               {...hold("boost")}
             >
@@ -3286,7 +3407,7 @@ function TouchControls({
               aria-pressed={!!pressed.up}
               data-control="up"
               data-pressed={pressed.up ? "true" : undefined}
-              className={`race-btn race-touch-control flex h-[5.25rem] w-[5.25rem] flex-col items-center justify-center rounded-[1.65rem] font-black select-none ${
+              className={`race-btn race-touch-control flex h-[clamp(4.75rem,min(21vw,24vh),5.5rem)] w-[clamp(4.75rem,min(21vw,24vh),5.5rem)] flex-col items-center justify-center rounded-[1.65rem] font-black select-none ${
                 pressed.up
                   ? "scale-95 border border-[#ffe08a]/85 bg-gradient-to-b from-[#ffe08a] to-[#ff9f2e] text-[#2a1a05] shadow-[0_0_34px_rgba(255,180,50,0.64),inset_0_1px_0_rgba(255,255,255,0.68)]"
                   : "race-primary text-white"
@@ -3299,6 +3420,34 @@ function TouchControls({
             </button>
           )}
         </div>
+      </div>
+      {/* Right thumb: extra-large steering pair, translucent so the
+          road stays visible through them. */}
+      <div className="race-touch-control pointer-events-auto flex items-end gap-3">
+        <button
+          type="button"
+          aria-label="左转"
+          aria-pressed={!!pressed.left}
+          data-control="left"
+          data-pressed={pressed.left ? "true" : undefined}
+          className={steerBtn("left")}
+          {...hold("left")}
+        >
+          <Icon name="chevronLeft" className="h-11 w-11" />
+          <span className="-mt-1 text-[10px] font-black tracking-widest opacity-70">左转</span>
+        </button>
+        <button
+          type="button"
+          aria-label="右转"
+          aria-pressed={!!pressed.right}
+          data-control="right"
+          data-pressed={pressed.right ? "true" : undefined}
+          className={steerBtn("right")}
+          {...hold("right")}
+        >
+          <Icon name="chevronRight" className="h-11 w-11" />
+          <span className="-mt-1 text-[10px] font-black tracking-widest opacity-70">右转</span>
+        </button>
       </div>
     </div>
   );

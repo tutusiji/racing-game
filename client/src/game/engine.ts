@@ -256,7 +256,10 @@ const AI_GRID_LATERAL = -4.3;
 // mid-race joiner lands on the first slot after the existing players.
 const GRID_GAP = 7.5;
 const MAX_GRID_SLOT = 15; // room cap is 16 players
-const RACE_DISTANCE = -GRID_S + TOTAL_LAPS * track.length;
+/** Finish distance from the grid; per-map circuit lengths differ. */
+function raceDistance(): number {
+  return -GRID_S + TOTAL_LAPS * track.length;
+}
 
 export class Game {
   private container: HTMLElement;
@@ -302,6 +305,10 @@ export class Game {
   private z = 0;
   private y = 0;
   private vy = 0;
+  /** Respawn drop: throttle held off until the car lands back on the
+      track, then landSquash drives the landing cushion. */
+  private dropHold = false;
+  private landSquash = 0;
   private heading = 0;
   private velX = 0;
   private velZ = 0;
@@ -522,13 +529,17 @@ export class Game {
     return this.mapId;
   }
 
-  /** Switch map: rebuild the world dressing (elevation/obstacles) and
-      re-park on the grid. Called from the lobby (host pick / sync) and
-      again from the start broadcast so everyone loads the same map.
-      No-op when the map is unchanged, so duplicate syncs are free. */
+  /** Switch map: swap the active circuit shape, rebuild the world
+      dressing (road/elevation/obstacles) and re-park on the grid.
+      Called from the lobby (host pick / sync) and again from the
+      start broadcast so everyone loads the same map. No-op when the
+      map is unchanged, so duplicate syncs are free. */
   setMap(map: MapId): void {
     if (map === this.mapId && this.world) return;
     this.mapId = map;
+    track.loadMap(map);
+    // Prop homes are baked from the circuit, so rebuild the field.
+    this.props = new PropField();
     this.props.reset();
     if (this.scene && this.mode === "3d") {
       this.world?.dispose();
@@ -572,6 +583,7 @@ export class Game {
       jump start), in the garage preview, after finishing, or while
       the brake is held (brake/reverse wins, release resumes). */
   private effectiveThrottle(): boolean {
+    if (this.dropHold) return false;
     if (this.input.up) return true;
     return (
       this.autoThrottle &&
@@ -608,18 +620,27 @@ export class Game {
     this.beep(880, 0.09, 0.12);
   }
 
+  /** 复原: drop back onto the track centreline at the car's current
+      progress — never ahead of it, so lap/progress cannot gain from
+      respawning (a geometric nearest-point respawn could shortcut
+      across the infield). The car appears above the road facing along
+      the track, speed zeroed, and falls to the ground with a landing
+      cushion; throttle stays held off until it lands. */
   respawn(): void {
-    const near = track.nearest(this.x, this.z, -1);
-    this.x = near.sample.x;
-    this.z = near.sample.z;
-    this.heading = near.sample.heading;
+    if (this.preview || this.phase === "countdown" || this.phase === "finished") return;
+    const target = track.at(this.unwrapped);
+    this.x = target.x;
+    this.z = target.z;
+    this.heading = target.heading;
     this.velX = 0;
     this.velZ = 0;
-    this.y = groundHeightAt(near.sample.s, 0, this.mapId);
+    this.y = groundHeightAt(target.s, 0, this.mapId) + 3.2;
     this.vy = 0;
-    this.nearestIdx = near.index;
-    this.prevS = near.sample.s;
-    this.cb.onToast("已回到赛道");
+    this.dropHold = true;
+    this.nearestIdx = track.nearest(this.x, this.z, -1).index;
+    this.prevS = target.s;
+    this.beep(440, 0.12, 0.08);
+    this.cb.onToast("复原 · 落回赛道中央");
   }
 
   toggleCamera(): void {
@@ -1448,12 +1469,19 @@ export class Game {
       this.y += this.vy * dt;
       if (this.y <= groundAfter) {
         this.y = groundAfter;
+        // Landing cushion: squash proportional to impact speed (the
+        // respawn drop lands at ~12 m/s), recovered in render3d.
+        if (this.vy < -3.5 && !this.reducedMotion) {
+          this.landSquash = Math.min(1, -this.vy / 12);
+          this.shake = Math.max(this.shake, 0.12);
+        }
         this.vy = 0;
-        if (!this.reducedMotion) this.shake = Math.max(this.shake, 0.12);
+        this.dropHold = false;
       }
     } else {
       this.y = groundAfter;
       this.vy = 0;
+      this.dropHold = false;
     }
 
     const r = Math.hypot(this.x, this.z);
@@ -1525,7 +1553,7 @@ export class Game {
         if (
           this.phase === "racing" &&
           !car.finished &&
-          car.s - car.startS >= RACE_DISTANCE
+          car.s - car.startS >= raceDistance()
         ) {
           car.finished = true;
           car.finishMs = Math.round(now - this.raceStartAt);
@@ -1961,6 +1989,14 @@ export class Game {
         selfPitch,
         groundHeightAt(selfS, 0, this.mapId),
       );
+      // Landing cushion recovery: body squashes then springs back.
+      if (this.landSquash > 0.001) {
+        const sq = this.landSquash;
+        this.selfVisual.body.scale.set(1 + sq * 0.05, 1 - sq * 0.16, 1 + sq * 0.05);
+        this.landSquash *= Math.exp(-dt * 7);
+      } else if (this.selfVisual.body.scale.y !== 1) {
+        this.selfVisual.body.scale.set(1, 1, 1);
+      }
       this.selfVisual.setBoosting(this.selfBoosting());
       this.selfVisual.updateFlame(now);
     }

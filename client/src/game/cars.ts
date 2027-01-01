@@ -25,6 +25,8 @@ export interface CarSpec {
   name: string;
   brand: string;
   tagline: string;
+  /** Rim face pattern name; drawn procedurally in world.ts, one per car. */
+  wheel: string;
   colors: CarColor[];
   /** 1-10 display + physics tuning. */
   perf: { top: number; accel: number; handling: number };
@@ -37,6 +39,7 @@ export interface CarSpec {
 export const CARS: CarSpec[] = [
   {
     id: "simon",
+    wheel: "五芒星",
     name: "Simon 小车",
     brand: "Bruno Simon folio",
     tagline: "原版小车本车，转向贼灵，弯道小王子",
@@ -52,6 +55,7 @@ export const CARS: CarSpec[] = [
   },
   {
     id: "fangchengbao",
+    wheel: "齿轮",
     name: "方程豹豹5",
     brand: "方程豹 · 硬派越野",
     tagline: "方盒子硬派越野，外挂备胎，烂路也能冲",
@@ -67,6 +71,7 @@ export const CARS: CarSpec[] = [
   },
   {
     id: "seal",
+    wheel: "旋风涡纹",
     name: "比亚迪海豹",
     brand: "比亚迪 · 海洋网",
     tagline: "最矮最宽溜背轿跑，极速和加速都拉满",
@@ -82,6 +87,7 @@ export const CARS: CarSpec[] = [
   },
   {
     id: "han",
+    wheel: "太极",
     name: "比亚迪汉",
     brand: "比亚迪 · 王朝网",
     tagline: "最长最端正三厢旗舰，龙颜贯穿尾灯",
@@ -97,6 +103,7 @@ export const CARS: CarSpec[] = [
   },
   {
     id: "qinplus",
+    wheel: "轮回眼",
     name: "比亚迪秦PLUS",
     brand: "比亚迪 · 王朝网",
     tagline: "最短最窄紧凑家用，大格栅好停车",
@@ -112,6 +119,7 @@ export const CARS: CarSpec[] = [
   },
   {
     id: "songplus",
+    wheel: "蜂窝",
     name: "比亚迪宋PLUS",
     brand: "比亚迪 · 王朝网",
     tagline: "中型 SUV 高坐姿，视野好，过弯要收着点",
@@ -127,6 +135,7 @@ export const CARS: CarSpec[] = [
   },
   {
     id: "yuanplus",
+    wheel: "刀锋",
     name: "比亚迪元PLUS",
     brand: "比亚迪 · 王朝网",
     tagline: "紧凑 SUV，起步窜，城市穿梭一把好手",
@@ -142,6 +151,7 @@ export const CARS: CarSpec[] = [
   },
   {
     id: "seagull",
+    wheel: "雪花",
     name: "比亚迪海鸥",
     brand: "比亚迪 · 海洋网",
     tagline: "小型两厢短小精悍，极速不高但钻缝无敌",
@@ -157,6 +167,7 @@ export const CARS: CarSpec[] = [
   },
   {
     id: "yangwangu9",
+    wheel: "写轮眼",
     name: "仰望U9",
     brand: "仰望 · 纯电超跑",
     tagline: "四电机超跑，蝴蝶门加大尾翼，极速天花板",
