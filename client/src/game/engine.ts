@@ -31,13 +31,17 @@ import { buildWorld, createCar, setMaxAnisotropy, type CarVisual, type World } f
 import { carById, carPhysics, resolveCarId, type CarId } from "./cars";
 import { PropField, type PropCarInput } from "./props";
 import { RapierPhysics } from "./rapier";
+import { TireMarks } from "./tireMarks";
 
 export interface InputState {
   up: boolean;
   down: boolean;
   left: boolean;
   right: boolean;
+  /** Nitro (Ctrl / touch nitro button). */
   boost: boolean;
+  /** Drift (Shift / touch drift button): break the rear loose. */
+  drift: boolean;
 }
 
 export interface RemotePlayerState {
@@ -99,6 +103,8 @@ export interface HudState {
   wrongWay: boolean;
   offTrack: boolean;
   boosting: boolean;
+  /** Arcade drift engaged — HUD chip + tire marks. */
+  drifting: boolean;
   /** Local pause (multiplayer: only this car stops; the room races on). */
   paused: boolean;
   /** Practice stats since freeDrive/startRace. */
@@ -352,6 +358,10 @@ export class Game {
   /** Respawn drop: throttle held off until the car lands back on the
       track, then landSquash drives the landing cushion. */
   private dropHold = false;
+  /** Arcade drift engaged this frame (either physics backend). */
+  private drifting = false;
+  private marks = new TireMarks();
+  private markLast: Array<{ x: number; z: number } | null> = [null, null];
   private landSquash = 0;
   private heading = 0;
   private velX = 0;
@@ -364,7 +374,7 @@ export class Game {
   private startS = GRID_S;
   private offTrack = false;
   private wrongWay = false;
-  private input: InputState = { up: false, down: false, left: false, right: false, boost: false };
+  private input: InputState = { up: false, down: false, left: false, right: false, boost: false, drift: false };
   private jumpQueued = false;
   // Mobile auto-throttle: full throttle with no button held, so the
   // right thumb is free for the big nitro button. Brake overrides it
@@ -599,6 +609,8 @@ export class Game {
   setMap(map: MapId): void {
     if (map === this.mapId && this.world) return;
     this.mapId = map;
+    this.marks.clear();
+    this.markLast = [null, null];
     track.loadMap(map);
     // Prop homes are baked from the circuit, so rebuild the field.
     this.props = new PropField();
@@ -624,7 +636,7 @@ export class Game {
     if (on) {
       this.velX = 0;
       this.velZ = 0;
-      this.input = { up: false, down: false, left: false, right: false, boost: false };
+      this.input = { up: false, down: false, left: false, right: false, boost: false, drift: false };
     }
   }
 
@@ -661,7 +673,7 @@ export class Game {
   /** Release every control at once (window blur, tab hidden, call, …)
       so throttle/steering can never stick on. */
   clearInput(): void {
-    this.input = { up: false, down: false, left: false, right: false, boost: false };
+    this.input = { up: false, down: false, left: false, right: false, boost: false, drift: false };
     this.jumpQueued = false;
   }
 
@@ -739,7 +751,12 @@ export class Game {
 
   /** Place the self car on its grid slot, stationary, facing forward.
       startS stays at the front slot for everyone, so progress starts
-      at -slot*GRID_GAP and ranking/finish use one absolute line. */
+      at -slot*GRID_GAP and ranking/finish use one absolute line.
+      The car is placed ON the road at suspension rest height — race
+      starts never drop from the sky; the falling animation belongs
+      to respawn() （复原） alone. Any leftover drop/landing state from
+      a previous race is cleared so the countdown cannot inherit a
+      squash, shake or throttle hold. */
   private placeAtGridSlot(): void {
     const s = this.gridS();
     const grid = track.at(s);
@@ -747,6 +764,11 @@ export class Game {
     this.z = grid.z + grid.nz * HUMAN_GRID_LATERAL;
     this.y = groundHeightAt(s, HUMAN_GRID_LATERAL, this.mapId);
     this.vy = 0;
+    this.dropHold = false;
+    this.landSquash = 0;
+    this.prevVy = 0;
+    this.rapierGrounded = true;
+    this.shake = 0;
     this.heading = grid.heading;
     this.velX = 0;
     this.velZ = 0;
@@ -779,6 +801,9 @@ export class Game {
 
   startRace(): void {
     this.paused = false;
+    this.drifting = false;
+    this.marks.clear();
+    this.markLast = [null, null];
     this.props.reset(); // new race: every knockable back home
     this.rapier?.syncProps(this.props);
     this.practiceStartAt = performance.now();
@@ -795,6 +820,17 @@ export class Game {
       car.finished = false;
       car.finishMs = null;
       car.speed = 0;
+      car.latVel = 0;
+      car.yawOffset = 0;
+      car.boosting = false;
+      // Reposition now, not on the first stepAi: a stale x/z/y from
+      // the previous race would flash the AI pack elsewhere (or at
+      // mountain altitude) for the opening frames.
+      const sm = track.at(car.s);
+      car.x = sm.x + sm.nx * car.lateral;
+      car.z = sm.z + sm.nz * car.lateral;
+      car.y = groundHeightAt(car.s, car.lateral, this.mapId);
+      car.heading = sm.heading;
     });
     this.phase = "countdown";
     this.countdownEndsAt = performance.now() + 3400;
@@ -802,18 +838,32 @@ export class Game {
     this.userDrove = true;
     this.camYawOffset = 0;
     this.camPitchOffset = 0;
-    // Snap camera behind the car for the start.
-    this.camPos.set(
-      this.x - Math.cos(this.heading) * 12,
-      5.4,
-      this.z - Math.sin(this.heading) * 12,
-    );
+    // Camera cuts straight to the chase position: no swoop down from
+    // the garage orbit, the countdown simply starts behind the car.
+    this.snapCameraBehind();
     this.cb.onHud(this.hudState(performance.now()));
+  }
+
+  /** Put the chase camera at its resting spot behind the car right
+      now (race start / practice start), instead of lerping there
+      from wherever the preview orbit left it. */
+  private snapCameraBehind(): void {
+    const dist = this.camHigh ? 17 : 11.5;
+    const height = this.camHigh ? 11 : 5.3;
+    this.camPos.set(
+      this.x - Math.cos(this.heading) * dist,
+      height + this.y,
+      this.z - Math.sin(this.heading) * dist,
+    );
+    this.camera?.position.copy(this.camPos);
   }
 
   /** Park everyone back on the grid for the garage preview. */
   parkAtGrid(): void {
     this.paused = false;
+    this.drifting = false;
+    this.marks.clear();
+    this.markLast = [null, null];
     this.props.reset();
     this.rapier?.syncProps(this.props);
     this.placeAtGridSlot();
@@ -851,6 +901,10 @@ export class Game {
     this.practiceStartAt = performance.now();
     this.distanceM = 0;
     this.topSpeedKmh = 0;
+    // Starting practice from the parked grid: same direct cut behind
+    // the car as a race start (from the finish panel the camera is
+    // already there, so the snap is invisible).
+    if (Math.abs(this.forwardSpeed()) < 1) this.snapCameraBehind();
     this.cb.onHud(this.hudState(performance.now()));
   }
 
@@ -1394,6 +1448,7 @@ export class Game {
     this.camera = new THREE.PerspectiveCamera(55, this.viewW / this.viewH, 0.1, 1100);
     this.camera.position.copy(this.camPos);
     this.world = buildWorld(this.scene, this.mapId, this.props);
+    this.marks.attach(this.scene);
     this.selfVisual = createCar(this.selfColor, this.selfCarId);
     this.selfVisual.setName(this.selfName, this.selfColor);
     this.selfVisual.setNameVisible(false);
@@ -1539,6 +1594,7 @@ export class Game {
       this.distanceM += fwdAbs * dt;
       this.topSpeedKmh = Math.max(this.topSpeedKmh, Math.round(fwdAbs * 3.6));
     }
+    this.updateDriftMarks(now);
     this.stepRemotes(dt, now);
 
     if (this.selfBubbleUntil && now > this.selfBubbleUntil) {
@@ -1552,6 +1608,43 @@ export class Game {
       }
     }
     this.updateEngineSound();
+  }
+
+  /** Lay black tire marks from both rear wheels while drifting.
+      Segments join consecutive wheel positions; releasing the drift
+      breaks the ribbon so the next slide starts a fresh pair. Marks
+      fade over ~7s inside TireMarks. */
+  private updateDriftMarks(now: number): void {
+    this.marks.update(now);
+    const sample = track.samples[this.nearestIdx];
+    const speed = Math.hypot(this.velX, this.velZ);
+    if (!this.drifting || this.preview || speed < 7 || !sample) {
+      this.markLast = [null, null];
+      return;
+    }
+    const lateral =
+      (this.x - sample.x) * sample.nx + (this.z - sample.z) * sample.nz;
+    const groundY = groundHeightAt(sample.s, lateral, this.mapId);
+    if (this.y > groundY + 0.3) {
+      this.markLast = [null, null];
+      return;
+    }
+    const cosH = Math.cos(this.heading);
+    const sinH = Math.sin(this.heading);
+    // Rear wheels: local (-1.35, ±0.83) rotated into world space
+    // (forward = (cos h, sin h); local +z maps to (-sin h, cos h)).
+    for (let i = 0; i < 2; i++) {
+      const lz = i === 0 ? 0.83 : -0.83;
+      const wx = this.x + -1.35 * cosH - lz * sinH;
+      const wz = this.z + -1.35 * sinH + lz * cosH;
+      const last = this.markLast[i];
+      if (last && Math.hypot(wx - last.x, wz - last.z) >= 0.55) {
+        this.marks.addSegment(last.x, last.z, wx, wz, groundY + 0.035, now);
+        this.markLast[i] = { x: wx, z: wz };
+      } else if (!last) {
+        this.markLast[i] = { x: wx, z: wz };
+      }
+    }
   }
 
   private stepSelf(dt: number): void {
@@ -1572,6 +1665,18 @@ export class Game {
     let topSpeed = boost ? phys.boostSpeed : phys.topSpeed;
     if (this.offTrack) topSpeed *= 0.46;
 
+    // Arcade drift (Shift): steering at speed breaks the rear loose
+    // by cutting lateral grip; a stronger catch grip past ~29° of
+    // slip caps the angle so holding the key tracks around the
+    // corner instead of spinning. Release / slow / airborne ends it.
+    const steerInput = (this.input.left ? 1 : 0) - (this.input.right ? 1 : 0);
+    if (this.input.drift && grounded && Math.abs(fwd) > 9 && steerInput !== 0) {
+      this.drifting = true;
+    }
+    if (!this.input.drift || !grounded || Math.abs(fwd) < 6) {
+      this.drifting = false;
+    }
+
     if (grounded) {
       if (throttle) {
         const accel =
@@ -1587,7 +1692,15 @@ export class Game {
       const drag = this.offTrack ? 1.05 : 0.32;
       fwd *= Math.exp(-drag * dt);
       if (!throttle && !this.input.down) fwd *= Math.exp(-0.55 * dt);
-      lat *= Math.exp(-(boost ? phys.grip * 0.7 : phys.grip) * dt);
+      const grip = this.drifting
+        ? Math.abs(lat) > Math.abs(fwd) * 0.55
+          ? 3.4
+          : 1.05
+        : boost
+          ? phys.grip * 0.7
+          : phys.grip;
+      lat *= Math.exp(-grip * dt);
+      if (this.drifting) fwd *= Math.exp(-0.12 * dt);
       // Mountain grade: gravity along the slope, signed by how aligned
       // the nose is with the direction of travel.
       if (this.mapId === "mountain") {
@@ -1615,7 +1728,6 @@ export class Game {
       }
     }
 
-    const steerInput = (this.input.left ? 1 : 0) - (this.input.right ? 1 : 0);
     this.steerVis += (steerInput - this.steerVis) * Math.min(1, dt * 10);
     if (grounded || this.y < groundY + 0.6) {
       const speedFactor = clamp(fwd / 6, -1, 1) * (phys.topSpeed / (phys.topSpeed + Math.abs(fwd) * 0.5));
@@ -1623,7 +1735,7 @@ export class Game {
       // swings the nose toward the driver's right; steering left
       // (steerInput > 0) must therefore decrease heading. speedFactor is
       // signed, so reversing flips the response like a real car.
-      this.heading -= steerInput * phys.steerRate * speedFactor * dt;
+      this.heading -= steerInput * phys.steerRate * (this.drifting ? 1.5 : 1) * speedFactor * dt;
     }
 
     if (this.jumpQueued) {
@@ -1716,6 +1828,7 @@ export class Game {
         throttle,
         brake: this.input.down,
         boost,
+        drift: this.input.drift && !held,
         steer: (this.input.left ? 1 : 0) - (this.input.right ? 1 : 0),
         jumpQueued: jump && !held,
         held,
@@ -1752,6 +1865,7 @@ export class Game {
     this.steerVis = clamp(state.steerAngle / 0.55, -1, 1);
     this.rapierPitch = state.pitch;
     this.rapierRoll = state.roll;
+    this.drifting = state.drifting;
 
     // World boundary: keep the car inside the grass disc.
     const r = Math.hypot(this.x, this.z);
@@ -2539,6 +2653,8 @@ export class Game {
     strokeLoop(ROAD_HALF_WIDTH - 0.35, 0.7, "#f5f1e6");
     strokeLoop(-ROAD_HALF_WIDTH + 0.35, 0.7, "#f5f1e6");
     strokeLoop(0, 0.45, "#f5f1e6", [2.2, 4.8]);
+    // Drift tire marks over the road surface.
+    this.marks.draw2d(g, toScreen, scale, now);
     // Start line.
     {
       const sm = track.at(0);
@@ -2769,6 +2885,7 @@ export class Game {
       wrongWay: this.wrongWay && this.phase === "racing",
       offTrack: this.offTrack,
       boosting: this.selfBoosting(),
+      drifting: this.drifting,
       paused: this.paused,
       practiceMs: this.practiceStartAt ? Math.max(0, now - this.practiceStartAt) : 0,
       distanceM: this.distanceM,

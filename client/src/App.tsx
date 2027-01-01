@@ -1061,8 +1061,10 @@ export function App() {
       ArrowLeft: "left",
       KeyD: "right",
       ArrowRight: "right",
-      ShiftLeft: "boost",
-      ShiftRight: "boost",
+      ControlLeft: "boost",
+      ControlRight: "boost",
+      ShiftLeft: "drift",
+      ShiftRight: "drift",
     };
     const isTyping = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
@@ -1361,18 +1363,22 @@ export function App() {
                   className={`mb-0.5 rounded-full px-2 py-1 text-[10px] font-black ${
                     hud?.boosting
                       ? "bg-[#b8f135] text-[#14240a] shadow-[0_0_18px_rgba(184,241,53,0.55)]"
-                      : hud?.offTrack
-                        ? "bg-[#ff5a2a]/22 text-[#ffb199]"
-                        : "bg-white/9 text-white/58"
+                      : hud?.drifting
+                        ? "bg-[#ffc93c] text-[#2a1a05] shadow-[0_0_18px_rgba(255,201,60,0.5)]"
+                        : hud?.offTrack
+                          ? "bg-[#ff5a2a]/22 text-[#ffb199]"
+                          : "bg-white/9 text-white/58"
                   }`}
                 >
                   {hud?.boosting
                     ? "氮气释放"
-                    : hud?.offTrack
-                      ? "草地减速"
-                      : showAutoThrottle
-                        ? "自动油门"
-                        : "可加速"}
+                    : hud?.drifting
+                      ? "漂移中"
+                      : hud?.offTrack
+                        ? "草地减速"
+                        : showAutoThrottle
+                          ? "自动油门"
+                          : "可加速"}
                 </span>
               </div>
               <div className="mt-1.5">
@@ -1619,23 +1625,34 @@ export function App() {
           The 3D preview is the game scene itself, orbiting the
           player's car behind this sheet. */}
       {menuOpen && !racing && phase !== "finished" && (
-        <div className="race-glass race-panel-in pb-safe absolute inset-x-0 bottom-0 z-20 mx-auto max-h-[72dvh] w-full max-w-md touch-pan-y overflow-y-auto overscroll-contain rounded-t-2xl md:inset-x-auto md:right-3 md:bottom-3 md:max-h-[calc(100dvh-1.5rem)] md:w-[21.5rem] md:rounded-2xl">
-          <div className="race-checker sticky top-0 z-10 h-1 opacity-90" />
-          <div className="p-2.5 sm:p-3">
-            <div className="flex items-center justify-between gap-2">
+        <div className="race-sheet race-panel-in pb-safe absolute inset-x-0 bottom-0 z-20 mx-auto max-h-[78dvh] w-full max-w-md touch-pan-y overflow-y-auto overscroll-contain rounded-t-[1.4rem] md:inset-x-auto md:right-4 md:bottom-4 md:max-h-[calc(100dvh-2rem)] md:w-[22.5rem] md:rounded-[1.4rem]">
+          <div className="race-checker sticky top-0 z-10 h-[3px] opacity-70" />
+          <div className="p-4">
+            <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <p className="text-[10px] font-black tracking-[0.24em] text-[#b8f135]">
+                <p className="text-[10px] font-black tracking-[0.3em] text-[#b8f135]/90">
                   {panel === "garage"
-                    ? "GARAGE · 选车"
+                    ? "GARAGE"
                     : panel === "map"
-                      ? "MAP · 选地图"
+                      ? "MAP"
                       : panel === "room"
-                      ? "ROOM · 开房间 / 加入房间"
-                      : step === "lobby"
-                        ? "LOBBY · 等待大厅"
-                        : "MAIN · 主界面"}
+                        ? "ROOM"
+                        : step === "lobby"
+                          ? "LOBBY"
+                          : "MAIN"}
                 </p>
-                <p className="mt-0.5 truncate text-[12px] font-bold text-white/58 max-sm:hidden">
+                <h2 className="mt-1 text-[1.35rem] leading-none font-black tracking-wide">
+                  {panel === "garage"
+                    ? "选车"
+                    : panel === "map"
+                      ? "选地图"
+                      : panel === "room"
+                        ? "开房间 / 加入房间"
+                        : step === "lobby"
+                          ? "等待大厅"
+                          : "准备出发"}
+                </h2>
+                <p className="mt-1.5 text-[12px] leading-snug font-semibold text-white/52">
                   {panel === "garage"
                     ? step === "lobby"
                       ? "换车不离开房间，选好关掉面板回大厅"
@@ -1649,25 +1666,26 @@ export function App() {
                       : panel === "room"
                         ? "输入房间码，和朋友进同一个房间"
                         : step === "lobby"
-                          ? "等朋友进来，人齐了点开始，也能先换车换图"
-                          : "选车、选地图、开房间三个独立入口，随意先后"}
+                          ? "等朋友进来，人齐了点开始"
+                          : "选车、选地图、开房间，随意先后"}
                 </p>
-                <span className="mt-1 block sm:hidden">
+                <span className="mt-2 block sm:hidden">
                   <ConnectionBadge label={connectionLabel} tone={connectionTone} />
                 </span>
               </div>
-              <div className="flex shrink-0 items-center gap-1.5">
+              <div className="flex shrink-0 items-center gap-1.5 pt-0.5">
                 {panel !== null && (
                   <button
                     type="button"
                     aria-label={panel === "garage" ? "关闭选车面板" : panel === "map" ? "关闭选地图面板" : "关闭房间面板"}
-                    className="race-glass-soft race-btn flex h-8 w-8 items-center justify-center rounded-full text-white/82 hover:border-white/32 hover:text-white"
+                    className="race-btn flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-white/75 hover:border-white/28 hover:text-white"
                     onClick={() => setPanel(null)}
                   >
                     <Icon name="close" className="h-4.5 w-4.5" />
                   </button>
                 )}
                 <UtilityButton
+                  iconOnly
                   label={muted ? "打开声音" : "静音"}
                   onClick={() => {
                     const next = !muted;
@@ -1676,12 +1694,10 @@ export function App() {
                     gameRef.current?.setMuted(next);
                   }}
                 >
-                  <Icon name={muted ? "volumeOff" : "volume"} className="h-4 w-4 text-[#b8f135]" />
-                  {muted ? "静音中" : "声音"}
+                  <Icon name={muted ? "volumeOff" : "volume"} className={`h-4.5 w-4.5 ${muted ? "text-white/45" : "text-[#b8f135]"}`} />
                 </UtilityButton>
-                <UtilityButton label="操作说明" onClick={() => setHelpOpen((v) => !v)}>
-                  <Icon name="help" className="h-4 w-4 text-white/78" />
-                  操作
+                <UtilityButton iconOnly label="操作说明" onClick={() => setHelpOpen((v) => !v)}>
+                  <Icon name="help" className="h-4.5 w-4.5 text-white/75" />
                 </UtilityButton>
               </div>
             </div>
@@ -1690,15 +1706,15 @@ export function App() {
                 each toggle open/closed on their own; in the lobby the
                 room entry becomes the lobby itself, garage and map
                 stay available until the race starts. */}
-            <div className="mt-2 flex items-center gap-1.5" aria-label="主界面入口">
+            <div className="race-seg mt-4 flex items-center gap-1 rounded-2xl p-1" aria-label="主界面入口">
               <button
                 type="button"
                 aria-pressed={panel === "garage"}
                 aria-label="选车"
                 className={`race-btn flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-[13px] font-black ${
                   panel === "garage"
-                    ? "bg-gradient-to-r from-[#ff6a2b] to-[#f04424] text-white shadow-[0_6px_16px_rgba(232,69,44,0.35)]"
-                    : "bg-white/7 text-white/72 hover:bg-white/12 hover:text-white"
+                    ? "race-seg-active"
+                    : "text-white/55 hover:bg-white/[0.07] hover:text-white"
                 }`}
                 onClick={() => setPanel(panel === "garage" ? null : "garage")}
               >
@@ -1711,8 +1727,8 @@ export function App() {
                 aria-label="选地图"
                 className={`race-btn flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-[13px] font-black ${
                   panel === "map"
-                    ? "bg-gradient-to-r from-[#ff6a2b] to-[#f04424] text-white shadow-[0_6px_16px_rgba(232,69,44,0.35)]"
-                    : "bg-white/7 text-white/72 hover:bg-white/12 hover:text-white"
+                    ? "race-seg-active"
+                    : "text-white/55 hover:bg-white/[0.07] hover:text-white"
                 }`}
                 onClick={() => setPanel(panel === "map" ? null : "map")}
               >
@@ -1726,8 +1742,8 @@ export function App() {
                   aria-label="等待大厅"
                   className={`race-btn flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-[13px] font-black ${
                     panel === null
-                      ? "bg-gradient-to-r from-[#ff6a2b] to-[#f04424] text-white shadow-[0_6px_16px_rgba(232,69,44,0.35)]"
-                      : "bg-white/7 text-white/72 hover:bg-white/12 hover:text-white"
+                      ? "race-seg-active"
+                      : "text-white/55 hover:bg-white/[0.07] hover:text-white"
                   }`}
                   onClick={() => setPanel(null)}
                 >
@@ -1741,8 +1757,8 @@ export function App() {
                   aria-label="开房间 / 加入房间"
                   className={`race-btn flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-[13px] font-black ${
                     panel === "room"
-                      ? "bg-gradient-to-r from-[#ff6a2b] to-[#f04424] text-white shadow-[0_6px_16px_rgba(232,69,44,0.35)]"
-                      : "bg-white/7 text-white/72 hover:bg-white/12 hover:text-white"
+                      ? "race-seg-active"
+                      : "text-white/55 hover:bg-white/[0.07] hover:text-white"
                   }`}
                   onClick={() => setPanel(panel === "room" ? null : "room")}
                 >
@@ -1753,74 +1769,56 @@ export function App() {
             </div>
 
             {step === "home" && panel === null && (
-              <div className="mt-2">
-                <div className="race-glass-soft space-y-1.5 rounded-xl px-2.5 py-2 text-[12px] font-bold text-white/72">
-                  <p className="flex items-center gap-2">
+              <div className="mt-4">
+                <div className="divide-y divide-white/[0.07] rounded-2xl border border-white/[0.08] bg-white/[0.04] px-3.5 text-[13px] font-bold">
+                  <p className="flex items-center gap-2.5 py-2.5">
                     <span
-                      className="h-3.5 w-3.5 shrink-0 rounded-full border border-white/50"
+                      className="h-4 w-4 shrink-0 rounded-full border-2 border-white/60"
                       style={{ backgroundColor: color }}
                     />
-                    <span className="min-w-0 flex-1 truncate text-white">
+                    <span className="min-w-0 flex-1 truncate">
                       {spec.name}
-                      <span className="ml-1.5 font-semibold text-white/52">
+                      <span className="ml-1.5 font-semibold text-white/45">
                         {spec.colors.find((c) => c.hex === color)?.name ?? ""}
                       </span>
                     </span>
-                    <span className="shrink-0 text-white/42">当前座驾</span>
+                    <span className="shrink-0 text-[11px] font-semibold text-white/38">座驾</span>
                   </p>
-                  <p className="flex items-center gap-2">
-                    <Icon name="users" className="h-3.5 w-3.5 shrink-0 text-[#45ddff]" />
-                    <span className="min-w-0 flex-1 truncate text-white">
+                  <p className="flex items-center gap-2.5 py-2.5">
+                    <Icon name="flag" className="h-4 w-4 shrink-0 text-[#b8f135]" />
+                    <span className="min-w-0 flex-1 truncate">
+                      {mapCard.name}
+                      <span className="ml-1.5 font-semibold text-white/45">{mapCard.desc}</span>
+                    </span>
+                    <span className="shrink-0 text-[11px] font-semibold text-white/38">地图</span>
+                  </p>
+                  <p className="flex items-center gap-2.5 py-2.5">
+                    <Icon name="users" className="h-4 w-4 shrink-0 text-[#45ddff]" />
+                    <span className="min-w-0 flex-1 truncate">
                       {nickname.trim() || "兔哥"}
-                      <span className="ml-1.5 font-semibold text-white/52">
+                      <span className="ml-1.5 font-semibold text-white/45">
                         {roomInput.trim() ? `房间「${roomInput.trim()}」` : "公共房间"}
                       </span>
                     </span>
-                    <span className="shrink-0 text-white/42">昵称 · 房间</span>
+                    <span className="shrink-0 text-[11px] font-semibold text-white/38">昵称 · 房间</span>
                   </p>
-                  <p className="flex items-center gap-2">
-                    <Icon name="flag" className="h-3.5 w-3.5 shrink-0 text-[#b8f135]" />
-                    <span className="min-w-0 flex-1 truncate text-white">
-                      {mapCard.name}
-                      <span className="ml-1.5 font-semibold text-white/52">{mapCard.desc}</span>
-                    </span>
-                    <span className="shrink-0 text-white/42">当前地图</span>
-                  </p>
-                </div>
-                <div className="mt-2 flex gap-1.5">
-                  <button
-                    type="button"
-                    className="race-glass-soft race-btn flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-[14px] font-black text-white/92 hover:border-[#ffc93c]/45"
-                    onClick={openGarage}
-                  >
-                    <Icon name="car" className="h-5 w-5 text-[#ffc93c]" />
-                    选车
-                  </button>
-                  <button
-                    type="button"
-                    className="race-glass-soft race-btn flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-[14px] font-black text-white/92 hover:border-[#b8f135]/45"
-                    onClick={() => setPanel("map")}
-                  >
-                    <Icon name="flag" className="h-5 w-5 text-[#b8f135]" />
-                    选地图
-                  </button>
                 </div>
                 <button
                   type="button"
-                  className="race-primary race-btn mt-1.5 flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-[14px] font-black text-white"
+                  className="race-primary race-btn mt-3 flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl px-3 py-2.5 text-[15px] font-black tracking-wide text-white"
                   onClick={() => setPanel("room")}
                 >
                   <Icon name="users" className="h-5 w-5" />
                   开房间 / 加入房间
                 </button>
-                <p className="mt-1.5 text-center text-[11px] leading-relaxed font-semibold text-white/48">
-                  三个面板独立开关：选车、选地图、开房间随意先后；开局后不能换车换图，回等待大厅才能换。
+                <p className="mt-2.5 text-center text-[11px] leading-relaxed font-semibold text-white/40">
+                  开局后不能换车换图，回等待大厅才能换
                 </p>
               </div>
             )}
 
             {panel === "map" && (
-              <div className="mt-2">
+              <div className="mt-4">
                 <div className="flex flex-col gap-1.5" role="radiogroup" aria-label="选择地图">
                   {MAP_CARDS.map((card) => {
                     const selected = mapId === card.id;
@@ -1887,7 +1885,7 @@ export function App() {
 
             {panel === "garage" && (
               <>
-            <div className="mt-1.5 flex items-center justify-between gap-1.5">
+            <div className="mt-3 flex items-center justify-between gap-1.5">
               <button
                 type="button"
                 aria-label="上一辆车"
@@ -1961,7 +1959,7 @@ export function App() {
               <div
                 ref={carStrip.ref}
                 onScroll={carStrip.onScroll}
-                className="no-scrollbar -mx-2.5 mt-1.5 flex cursor-grab snap-x snap-proximity gap-1.5 overflow-x-auto overscroll-x-contain px-2.5 pt-1 pb-1 touch-pan-x select-none sm:-mx-3 sm:px-3"
+                className="no-scrollbar -mx-4 mt-2 flex cursor-grab snap-x snap-proximity gap-1.5 overflow-x-auto overscroll-x-contain px-4 pt-1 pb-1 touch-pan-x select-none"
                 role="listbox"
                 aria-label="车库车型列表"
               >
@@ -2144,7 +2142,8 @@ export function App() {
                   <span>拖拽看车</span>
                   <span><span className="race-keycap">←</span> <span className="race-keycap">→</span> 换车</span>
                   <span><span className="race-keycap">W</span><span className="race-keycap">A</span><span className="race-keycap">S</span><span className="race-keycap">D</span> 驾驶</span>
-                  <span><span className="race-keycap">Shift</span> 氮气</span>
+                  <span><span className="race-keycap">Ctrl</span> 氮气</span>
+                  <span><span className="race-keycap">Shift</span> 漂移</span>
                   <span><span className="race-keycap">空格</span> 跳</span>
                   <span><span className="race-keycap">H</span> 喇叭</span>
                 </p>
@@ -2157,7 +2156,7 @@ export function App() {
             )}
 
             {panel === "room" && step === "home" && (
-              <div className="mt-2">
+              <div className="mt-4">
                 <div className="race-glass-soft flex items-center gap-2 rounded-xl px-2.5 py-2">
                   <span
                     className="h-4 w-4 shrink-0 rounded-full border border-white/50"
@@ -2258,18 +2257,21 @@ export function App() {
             )}
 
             {step === "lobby" && panel === null && (
-              <div className="mt-2">
+              <div className="mt-4">
                 <div className="flex items-center justify-between gap-2">
-                  <p className="flex min-w-0 items-center gap-1.5 text-[13px] font-black">
-                    <Icon name="users" className="h-4 w-4 shrink-0 text-[#45ddff]" />
-                    <span className="truncate">
-                      {roomCode === "public" ? "公共房间" : `房间「${roomCode}」`} · {lobbyRoster.length} 人
+                  <p className="flex min-w-0 items-baseline gap-2">
+                    <span className="race-num truncate font-mono text-[15px] font-black tracking-wide">
+                      {roomCode === "public" ? "公共房间" : roomCode}
+                    </span>
+                    <span className="shrink-0 text-[11px] font-bold text-white/42">
+                      {roomCode === "public" ? "" : "房间码 · "}
+                      {lobbyRoster.length} 人
                     </span>
                   </p>
                   <ConnectionBadge label={connectionLabel} tone={connectionTone} />
                 </div>
 
-                <ul className="mt-2 space-y-1" aria-label="房间玩家列表">
+                <ul className="mt-3 space-y-1.5" aria-label="房间玩家列表">
                   {lobbyRoster.map((pl, i) => (
                     <LobbyRow
                       key={pl.id}
@@ -2280,25 +2282,24 @@ export function App() {
                   ))}
                 </ul>
 
-                <div className="race-glass-soft mt-2.5 flex items-center gap-2 rounded-xl px-2.5 py-2">
-                  <Icon name="flag" className="h-4 w-4 shrink-0 text-[#b8f135]" />
-                  <span className="min-w-0 flex-1 truncate text-[13px] font-black">
-                    {mapCard.name}
-                    <span className="ml-1.5 text-[11px] font-bold text-white/52">{mapCard.desc}</span>
-                  </span>
-                  <span className="shrink-0 text-[11px] font-semibold text-white/42">
-                    {isHost ? "你是房主" : "房主选图"}
+                <div className="mt-3 flex items-center gap-3 rounded-2xl border border-white/[0.08] bg-white/[0.04] p-2.5">
+                  <MapThumb id={mapCard.id} selected={false} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[14px] font-black">{mapCard.name}</span>
+                    <span className="mt-0.5 block truncate text-[11px] font-semibold text-white/45">
+                      {mapCard.desc}
+                    </span>
                   </span>
                   <button
                     type="button"
-                    className="race-btn shrink-0 rounded-full bg-white/8 px-2.5 py-1 text-[11px] font-black text-white/82 hover:bg-white/14"
+                    className="race-btn shrink-0 rounded-full border border-white/12 bg-white/[0.07] px-3 py-1.5 text-[12px] font-black text-white/85 hover:border-[#b8f135]/50 hover:text-white"
                     onClick={() => setPanel("map")}
                   >
                     {isHost ? "选地图" : "查看地图"}
                   </button>
                 </div>
 
-                <p className="mt-2 text-[11px] leading-relaxed font-semibold text-white/48">
+                <p className="mt-3 text-[12px] leading-relaxed font-semibold text-white/48">
                   {netStatus !== "connected"
                     ? "还没连上房间，也可以单人先跑。"
                     : lobbyRoster.length <= 1
@@ -2312,14 +2313,14 @@ export function App() {
                         : `还有 ${notReadyCount} 人未准备，准备好就点「准备」。`}
                 </p>
 
-                <div className="mt-2 flex gap-1.5">
+                <div className="mt-3 flex gap-2">
                   <button
                     type="button"
                     aria-pressed={ready}
-                    className={`race-btn flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-[14px] font-black ${
+                    className={`race-btn flex min-h-12 items-center justify-center gap-1.5 rounded-2xl px-4 py-2.5 text-[15px] font-black ${
                       ready
-                        ? "border border-[#b8f135]/70 bg-[#b8f135]/20 text-[#d8ff8a]"
-                        : "race-glass-soft text-white/90 hover:border-[#b8f135]/50"
+                        ? "border border-[#b8f135]/80 bg-[#b8f135]/18 text-[#d8ff8a]"
+                        : "border border-white/14 bg-white/[0.06] text-white hover:border-[#b8f135]/60"
                     }`}
                     onClick={toggleReady}
                   >
@@ -2329,10 +2330,10 @@ export function App() {
                   <button
                     type="button"
                     disabled={!canStart}
-                    className={`race-btn flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-[15px] font-black tracking-wide ${
+                    className={`race-btn flex min-h-12 flex-1 items-center justify-center gap-2 rounded-2xl px-3 py-2.5 text-[16px] font-black tracking-wide ${
                       canStart
                         ? "race-primary text-white"
-                        : "cursor-not-allowed border border-white/10 bg-white/[0.07] text-white/38"
+                        : "cursor-not-allowed border border-white/[0.08] bg-white/[0.05] text-white/35"
                     }`}
                     onClick={requestStart}
                   >
@@ -2345,37 +2346,22 @@ export function App() {
                           ? "开始比赛 · 3 圈"
                           : `还差 ${notReadyCount} 人准备`}
                   </button>
+                </div>
+                <div className="mt-2 flex gap-2">
                   <button
                     type="button"
-                    className="race-glass-soft race-btn flex min-h-11 items-center justify-center gap-1 rounded-xl px-2.5 py-2 text-[13px] font-black text-white/88 hover:border-[#45ddff]/42 hover:text-white"
+                    className="race-btn flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3 py-2 text-[13px] font-black text-white/80 hover:border-[#45ddff]/45 hover:text-white"
                     onClick={freeDrive}
                   >
-                    <Icon name="gauge" className="h-5 w-5 text-[#45ddff]" />
+                    <Icon name="gauge" className="h-4.5 w-4.5 text-[#45ddff]" />
                     自由练习
                   </button>
-                </div>
-                <div className="mt-1.5 flex gap-1.5">
                   <button
                     type="button"
-                    className="race-btn flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-white/7 px-2 py-1.5 text-[12px] font-black text-white/82 hover:bg-white/12"
-                    onClick={openGarage}
-                  >
-                    <Icon name="car" className="h-4 w-4 text-[#ffc93c]" />
-                    换车
-                  </button>
-                  <button
-                    type="button"
-                    className="race-btn flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-white/7 px-2 py-1.5 text-[12px] font-black text-white/82 hover:bg-white/12"
-                    onClick={() => setPanel("map")}
-                  >
-                    <Icon name="flag" className="h-4 w-4 text-[#b8f135]" />
-                    {isHost ? "选地图" : "查看地图"}
-                  </button>
-                  <button
-                    type="button"
-                    className="race-btn flex-1 rounded-lg bg-white/7 px-2 py-1.5 text-[12px] font-black text-white/72 hover:bg-white/12"
+                    className="race-btn flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3 py-2 text-[13px] font-black text-white/60 hover:border-white/25 hover:text-white"
                     onClick={() => exitToHome("room")}
                   >
+                    <Icon name="exit" className="h-4.5 w-4.5" />
                     离开房间
                   </button>
                 </div>
@@ -2388,7 +2374,7 @@ export function App() {
       {/* Finish panel */}
       {phase === "finished" && (
         <div className="pointer-events-none absolute inset-0 z-30 flex items-end justify-center bg-gradient-to-t from-[#07131d]/58 via-transparent to-transparent p-3 pb-safe-offset-24 sm:items-center sm:p-6">
-          <div className="race-glass race-panel-in pointer-events-auto max-h-[84dvh] w-full max-w-[20rem] touch-pan-y overflow-y-auto overscroll-contain rounded-2xl">
+          <div className="race-sheet race-panel-in pointer-events-auto max-h-[84dvh] w-full max-w-[20rem] touch-pan-y overflow-y-auto overscroll-contain rounded-[1.4rem]">
             <div className="race-checker h-1 opacity-90" />
             <div className="p-3">
               <div className="text-center">
@@ -2482,7 +2468,7 @@ export function App() {
           racing, only your car stops (clock shifts on resume). */}
       {paused && step === "race" && phase !== "finished" && (
         <div className="absolute inset-0 z-40 flex items-center justify-center bg-[#07131d]/55 p-4 backdrop-blur-[2px]">
-          <div className="race-glass race-panel-in w-full max-w-[19rem] rounded-2xl">
+          <div className="race-sheet race-panel-in w-full max-w-[19rem] rounded-[1.4rem]">
             <div className="race-checker h-1 opacity-90" />
             <div className="p-4">
               <div className="text-center">
@@ -2543,7 +2529,7 @@ export function App() {
       {/* Practice settlement */}
       {practiceSummary && (
         <div className="absolute inset-0 z-40 flex items-center justify-center bg-[#07131d]/55 p-4 backdrop-blur-[2px]">
-          <div className="race-glass race-panel-in w-full max-w-[19rem] rounded-2xl">
+          <div className="race-sheet race-panel-in w-full max-w-[19rem] rounded-[1.4rem]">
             <div className="race-checker h-1 opacity-90" />
             <div className="p-4">
               <div className="text-center">
@@ -2618,7 +2604,7 @@ export function App() {
 
       {/* Help */}
       {helpOpen && (
-        <div className="race-glass race-panel-in absolute top-2.5 left-2.5 z-40 max-h-[76dvh] w-[min(88vw,17rem)] touch-pan-y overflow-y-auto overscroll-contain rounded-xl text-[12px] leading-relaxed sm:top-3 sm:left-3">
+        <div className="race-sheet race-panel-in absolute top-2.5 left-2.5 z-40 max-h-[76dvh] w-[min(88vw,17rem)] touch-pan-y overflow-y-auto overscroll-contain rounded-[1.1rem] text-[12px] leading-relaxed sm:top-3 sm:left-3">
           <div className="race-checker h-1 opacity-90" />
           <div className="p-3">
             <div className="flex items-center justify-between gap-3">
@@ -2642,6 +2628,7 @@ export function App() {
                     <HelpRow keys={["自动油门"]} text="GO 后自动全油门，不用按油门" />
                     <HelpRow keys={["◀", "▶"]} text="右下大方向键转向" />
                     <HelpRow keys={["氮气"]} text="左下大按钮，按住加速" />
+                    <HelpRow keys={["漂移", "◀ ▶"]} text="按住漂移加方向甩尾过弯，地上留黑色胎痕" />
                     <HelpRow keys={["刹车"]} text="按住减速，停稳继续按倒车，松开自动加速" />
                     <HelpRow keys={["跳", "喇叭"]} text="跳跃、按喇叭和发表情" />
                     <HelpRow keys={["复原"]} text="左侧按钮，落回赛道中央" />
@@ -2652,6 +2639,7 @@ export function App() {
                     <HelpRow keys={["◀", "▶"]} text="右下大方向键转向，可与油门同时按住" />
                     <HelpRow keys={["油门", "刹车"]} text="前进、刹车与倒车" />
                     <HelpRow keys={["氮气"]} text="按住并同时踩油门加速" />
+                    <HelpRow keys={["漂移", "◀ ▶"]} text="按住漂移加方向甩尾过弯，地上留黑色胎痕" />
                     <HelpRow keys={["跳", "喇叭"]} text="跳跃、按喇叭和发表情" />
                     <HelpRow keys={["复原"]} text="左侧按钮，落回赛道中央" />
                     <HelpRow keys={["拖拽"]} text="转动视角；横屏视野更宽" />
@@ -2660,7 +2648,8 @@ export function App() {
               ) : (
                 <>
                   <HelpRow keys={["W", "A", "S", "D"]} text="驾驶与转向，也可用方向键" />
-                  <HelpRow keys={["Shift"]} text="加速（氮气）" />
+                  <HelpRow keys={["Ctrl"]} text="按住氮气加速" />
+                  <HelpRow keys={["Shift", "A / D"]} text="按住 Shift 加方向漂移过弯，地上留黑色胎痕" />
                   <HelpRow keys={["空格"]} text="跳跃" />
                   <HelpRow keys={["H", "1–4"]} text="喇叭与表情气泡" />
                   <HelpRow keys={["R", "C"]} text="复原落回赛道中央、切换视角" />
@@ -2846,6 +2835,17 @@ function ConnectionBadge({ label, tone }: { label: string; tone: string }) {
 /** One lobby row. Memoized on the player object identity, which
     syncLobbyPlayers preserves for unchanged players — snapshots and
     HUD ticks therefore never repaint a stable row's text. */
+/** True for light paint colors (white/silver cars) so the avatar
+    initial can switch to dark text and stay readable. */
+function isLightHex(hex: string): boolean {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return false;
+  const n = parseInt(m[1]!, 16);
+  const lum =
+    0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255);
+  return lum > 165;
+}
+
 const LobbyRow = memo(function LobbyRow({
   player: pl,
   isSelf,
@@ -2858,46 +2858,54 @@ const LobbyRow = memo(function LobbyRow({
   const plCar = carById(resolveCarId(pl.car, "seal"));
   return (
     <li
-      className={`flex min-h-10 items-center gap-2 rounded-xl px-2.5 py-1.5 ${
+      className={`flex min-h-[3.25rem] items-center gap-3 rounded-2xl px-3 py-2 ${
         isSelf
-          ? "border border-[#ffc93c]/45 bg-gradient-to-r from-[#ffc93c]/20 to-[#ff5a2a]/12"
-          : pl.ready
-            ? "border border-[#b8f135]/35 bg-[#b8f135]/[0.08]"
-            : "border border-white/8 bg-white/[0.055]"
+          ? "border border-[#ffc93c]/50 bg-gradient-to-r from-[#ffc93c]/[0.16] to-[#ff5a2a]/[0.08]"
+          : "border border-white/[0.08] bg-white/[0.04]"
       }`}
     >
       <span
-        className="h-4 w-4 shrink-0 rounded-full border border-white/50 shadow-[0_0_0_2px_rgba(255,255,255,0.08)]"
-        style={{ backgroundColor: pl.color }}
-      />
+        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 border-white/55 text-[13px] font-black shadow-[0_4px_10px_rgba(0,0,0,0.35)]"
+        style={{
+          backgroundColor: pl.color,
+          color: isLightHex(pl.color) ? "#22303c" : "#ffffff",
+          textShadow: isLightHex(pl.color)
+            ? "none"
+            : "0 1px 3px rgba(0,0,0,0.55)",
+        }}
+        aria-hidden="true"
+      >
+        {pl.name.slice(0, 1)}
+      </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[13px] leading-tight font-black">
-          {pl.name}
+        <span className="flex items-center gap-1.5">
+          <span className="truncate text-[14px] leading-tight font-black">{pl.name}</span>
           {isHost && (
-            <span className="ml-1.5 rounded-full bg-[#ffc93c] px-1.5 py-0.5 text-[9px] font-black text-[#2a1a05]">
+            <span className="shrink-0 rounded-full bg-[#ffc93c] px-1.5 py-px text-[9px] font-black text-[#2a1a05]">
               房主
             </span>
           )}
           {isSelf && (
-            <span className="ml-1.5 rounded-full bg-white/14 px-1.5 py-0.5 text-[9px] font-black text-white/85">
+            <span className="shrink-0 rounded-full bg-white/16 px-1.5 py-px text-[9px] font-black text-white/90">
               你
             </span>
           )}
-          {pl.ready ? (
-            <span className="ml-1.5 rounded-full bg-[#b8f135] px-1.5 py-0.5 text-[9px] font-black text-[#223a05]">
-              ✓ 已准备
-            </span>
-          ) : (
-            <span className="ml-1.5 rounded-full bg-white/10 px-1.5 py-0.5 text-[9px] font-black text-white/45">
-              未准备
-            </span>
-          )}
         </span>
-        <span className="block truncate text-[11px] leading-tight font-semibold text-white/52">
+        <span className="mt-0.5 block truncate text-[11px] leading-tight font-semibold text-white/45">
           {plCar.name}
         </span>
       </span>
-      <CarSilhouette carId={plCar.id} className="h-5 w-12 shrink-0 text-white/54" />
+      <CarSilhouette carId={plCar.id} className="h-5 w-12 shrink-0 text-white/45 max-sm:hidden" />
+      {pl.ready ? (
+        <span className="flex shrink-0 items-center gap-1 rounded-full bg-[#b8f135] py-1 pr-2.5 pl-1.5 text-[11px] font-black text-[#223a05]">
+          <Icon name="check" className="h-3.5 w-3.5" />
+          已准备
+        </span>
+      ) : (
+        <span className="shrink-0 rounded-full border border-white/12 px-2.5 py-1 text-[11px] font-bold text-white/40">
+          未准备
+        </span>
+      )}
     </li>
   );
 });
@@ -3091,17 +3099,24 @@ function PerfBar({
 function UtilityButton({
   label,
   onClick,
+  iconOnly = false,
   children,
 }: {
   label: string;
   onClick: () => void;
+  /** Sheet header: quiet icon circle. HUD default: labelled glass pill. */
+  iconOnly?: boolean;
   children: React.ReactNode;
 }) {
   return (
     <button
       type="button"
       aria-label={label}
-      className="race-glass race-btn flex min-h-8 items-center gap-1 rounded-full px-2 py-1 text-[11px] font-black whitespace-nowrap text-white/88 hover:border-white/30 hover:text-white"
+      className={
+        iconOnly
+          ? "race-btn flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-white/85 hover:border-white/28 hover:text-white"
+          : "race-glass race-btn flex min-h-8 items-center gap-1 rounded-full px-2 py-1 text-[11px] font-black whitespace-nowrap text-white/88 hover:border-white/30 hover:text-white"
+      }
       onClick={onClick}
     >
       {children}
@@ -3341,6 +3356,12 @@ function TouchControls({
         : "border-white/32 bg-[rgba(8,16,26,0.40)] text-white shadow-[0_14px_30px_rgba(3,12,19,0.30),inset_0_1px_0_rgba(255,255,255,0.22)]"
     }`;
 
+  // Top action row holds jump + drift (+ nitro in manual mode);
+  // three buttons shrink a touch so portrait phones never overflow.
+  const topBtnSize = autoThrottle
+    ? "h-[clamp(3.5rem,min(15vw,17vh),4rem)] w-[clamp(3.5rem,min(15vw,17vh),4rem)]"
+    : "h-[clamp(3rem,min(12.5vw,15vh),3.5rem)] w-[clamp(3rem,min(12.5vw,15vh),3.5rem)]";
+
   return (
     <div ref={rootRef} className="race-touch-control pb-safe pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-end justify-between gap-2 p-2.5 sm:p-3">
       {/* Left thumb: actions. Auto-throttle (default): jump above,
@@ -3352,7 +3373,7 @@ function TouchControls({
             type="button"
             aria-label="跳跃"
             data-control="jump"
-            className="race-btn race-touch-control flex h-[clamp(3.5rem,min(15vw,17vh),4rem)] w-[clamp(3.5rem,min(15vw,17vh),4rem)] flex-col items-center justify-center rounded-full border border-white/28 bg-[rgba(8,16,26,0.42)] text-white shadow-[0_12px_26px_rgba(3,12,19,0.3),inset_0_1px_0_rgba(255,255,255,0.18)] backdrop-blur-md select-none active:scale-95 active:border-[#ffe08a]/80 active:bg-[#ffc93c] active:text-[#2a1a05]"
+            className={`race-btn race-touch-control flex ${topBtnSize} flex-col items-center justify-center rounded-full border border-white/28 bg-[rgba(8,16,26,0.42)] text-white shadow-[0_12px_26px_rgba(3,12,19,0.3),inset_0_1px_0_rgba(255,255,255,0.18)] backdrop-blur-md select-none active:scale-95 active:border-[#ffe08a]/80 active:bg-[#ffc93c] active:text-[#2a1a05]`}
             onPointerDown={(e) => {
               e.preventDefault();
               jumpOnce();
@@ -3363,6 +3384,18 @@ function TouchControls({
             <span className="text-base leading-none font-black">跳</span>
             <span className="mt-1 text-[8px] font-black tracking-widest opacity-55">JUMP</span>
           </button>
+          <button
+            type="button"
+            aria-label="漂移"
+            aria-pressed={!!pressed.drift}
+            data-control="drift"
+            data-pressed={pressed.drift ? "true" : undefined}
+            className={`${btn("drift", pressed.drift ? "" : "text-[#ffd970]")} ${topBtnSize} flex-col rounded-full backdrop-blur-md`}
+            {...hold("drift")}
+          >
+            <span className="text-sm leading-none">漂移</span>
+            <span className="mt-1 text-[8px] font-black tracking-widest opacity-62">DRIFT</span>
+          </button>
           {!autoThrottle && (
             <button
               type="button"
@@ -3370,7 +3403,7 @@ function TouchControls({
               aria-pressed={!!pressed.boost}
               data-control="boost"
               data-pressed={pressed.boost ? "true" : undefined}
-              className={`${btn("boost", pressed.boost ? "" : "text-[#d8ff8a]")} h-[clamp(3.5rem,min(15vw,17vh),4rem)] w-[clamp(3.5rem,min(15vw,17vh),4rem)] flex-col rounded-full backdrop-blur-md`}
+              className={`${btn("boost", pressed.boost ? "" : "text-[#d8ff8a]")} ${topBtnSize} flex-col rounded-full backdrop-blur-md`}
               {...hold("boost")}
             >
               <span className="text-sm leading-none">氮气</span>

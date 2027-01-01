@@ -39,9 +39,14 @@ type World = InstanceType<RapierModule["World"]>;
 type RigidBody = ReturnType<World["createRigidBody"]>;
 type VehicleController = ReturnType<World["createVehicleController"]>;
 
-/** Chassis body origin height above the visual ground origin at rest
-    (measured headlessly: suspension settles with the body ~0.60m up). */
-export const CHASSIS_Y = 0.6;
+/** Chassis body origin height above the visual ground origin at rest.
+    Measured headlessly with the current suspension tuning: placed at
+    0.60 the body bounces up and settles at 0.626 — a visible settle
+    hop on every grid placement. Placing at the equilibrium height
+    makes startRace/parkAtGrid land exactly at rest: the car simply
+    sits on the grid, no drop, no bounce. Only respawn() （复原）
+    intentionally drops the car from above the road. */
+export const CHASSIS_Y = 0.626;
 const GRAVITY = -16;
 const WHEEL_RADIUS = 0.46;
 
@@ -72,6 +77,8 @@ export interface RapierDriveInput {
   throttle: boolean;
   brake: boolean;
   boost: boolean;
+  /** Shift / touch drift button held: arcade drift (see step()). */
+  drift: boolean;
   /** +1 left, -1 right (game convention). */
   steer: number;
   jumpQueued: boolean;
@@ -100,6 +107,8 @@ export interface RapierSelfState {
   pitch: number;
   roll: number;
   flipped: boolean;
+  /** Arcade drift currently engaged (drives tire marks + HUD). */
+  drifting: boolean;
 }
 
 export interface RapierPropImpact {
@@ -125,6 +134,7 @@ export class RapierPhysics {
   private throttleSmooth = 0;
   private jumpCooldown = 0;
   private flipTimer = 0;
+  private driftActive = false;
   private mapId: MapId = "classic";
   impacts: RapierPropImpact[] = [];
 
@@ -348,6 +358,7 @@ export class RapierPhysics {
     this.steerAngle = 0;
     this.throttleSmooth = 0;
     this.flipTimer = 0;
+    this.driftActive = false;
     this.chassis.wakeUp();
   }
 
@@ -437,6 +448,24 @@ export class RapierPhysics {
     const speed = vehicle.currentVehicleSpeed();
     const absSpeed = Math.abs(speed);
 
+    // Arcade drift （跑跑卡丁车 style): Shift + steering at speed breaks
+    // the rear loose; releasing Shift, slowing down or leaving the
+    // ground ends it. Pure friction cuts in the raycast vehicle spin
+    // the car or slide it straight (measured headlessly), so drift
+    // combines three parts, tuned in the same headless rig: rear
+    // grip cut, a yaw-rate servo toward the steered rate, and a
+    // velocity-direction assist that rotates the velocity vector
+    // toward heading + ~26° of slip at a capped rate. Result: the
+    // tail steps out, the car tracks around the corner sideways,
+    // and releasing Shift straightens it without a snap-spin.
+    if (input.drift && input.steer !== 0 && absSpeed > 9 && this.grounded()) {
+      this.driftActive = true;
+    }
+    if (!input.drift || absSpeed < 6 || !this.grounded() || input.held) {
+      this.driftActive = false;
+    }
+    const drifting = this.driftActive;
+
     // Steering: smooth toward the target, less lock at speed
     // (prototype curve), handling perf widens the lock a little.
     const maxSteer =
@@ -478,7 +507,15 @@ export class RapierPhysics {
     for (let i = 0; i < 4; i++) {
       vehicle.setWheelEngineForce(i, engine);
       vehicle.setWheelBrake(i, brake);
-      vehicle.setWheelFrictionSlip(i, slip);
+      const rear = i >= 2;
+      vehicle.setWheelFrictionSlip(
+        i,
+        drifting ? (rear ? 1.1 : 1.8) : slip,
+      );
+      vehicle.setWheelSideFrictionStiffness(
+        i,
+        drifting && rear ? 0.55 : 0.9,
+      );
     }
 
     // Jump impulse (prototype m*5.4 at g=9.81; scaled for g=16 and
@@ -493,6 +530,39 @@ export class RapierPhysics {
     if (absSpeed > 6 && this.grounded()) {
       const df = mass * 0.005 * absSpeed * absSpeed * dt;
       this.chassis.applyImpulse({ x: 0, y: -df, z: 0 }, true);
+    }
+
+    if (drifting) {
+      const r = this.chassis.rotation();
+      const fwd = rotateVec(r, 1, 0, 0);
+      const heading = Math.atan2(fwd.z, fwd.x);
+      // Yaw-rate servo: steer left (+1) turns heading down, i.e.
+      // angvel.y positive (heading = -rotation.y in this convention).
+      const targetYaw =
+        input.steer * clamp(absSpeed * 0.045, 0.6, 1.25);
+      const w = this.chassis.angvel();
+      this.chassis.setAngvel(
+        { x: w.x, y: w.y + (targetYaw - w.y) * 0.16, z: w.z },
+        true,
+      );
+      // Velocity-direction assist toward heading + slip angle, with
+      // a light speed scrub so long drifts cost pace like the
+      // arcade originals.
+      const v = this.chassis.linvel();
+      const sp = Math.hypot(v.x, v.z);
+      if (sp > 3) {
+        let velAng = Math.atan2(v.z, v.x);
+        const desired = heading + 0.45 * input.steer;
+        let diff = desired - velAng;
+        while (diff > Math.PI) diff -= 2 * Math.PI;
+        while (diff < -Math.PI) diff += 2 * Math.PI;
+        velAng += clamp(diff, -1.8 * dt, 1.8 * dt);
+        const nsp = sp * Math.exp(-0.08 * dt);
+        this.chassis.setLinvel(
+          { x: Math.cos(velAng) * nsp, y: v.y, z: Math.sin(velAng) * nsp },
+          true,
+        );
+      }
     }
 
     vehicle.updateVehicle(dt, undefined, WHEEL_RAY_GROUPS);
@@ -573,6 +643,7 @@ export class RapierPhysics {
       pitch: Math.asin(clamp(fwd.y, -1, 1)),
       roll: Math.asin(clamp(right.y, -1, 1)),
       flipped,
+      drifting: this.driftActive,
     };
   }
 
