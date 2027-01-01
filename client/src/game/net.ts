@@ -1,0 +1,681 @@
+// Dual-channel room sync against the race service on the user's server.
+//
+// Reliable events always ride the WebSocket:
+//   connect  wss://tuziki.com/race-ws?room=<code>&name=<nickname>
+//   server -> {t:'welcome', id, color, room, players:[...]}
+//   server -> {t:'join', player} / {t:'leave', id}
+//   client -> {t:'ready', ready}; server broadcasts {t:'ready', id, ready};
+//   snapshot/welcome players also carry `ready`
+//   host -> {t:'map', map}; server broadcasts {t:'map', id, map}
+//   client -> {t:'start', map}; server broadcasts {t:'start', id, ts, map}
+//   to the whole room (sender included) — everyone enters the countdown
+//   together on the host-chosen map
+//   client -> {t:'emote', e} / {t:'horn'}; server forwards to others
+//   server -> {t:'error', message} then disconnects (e.g. room full)
+//
+// Position sync (60Hz) prefers WebTransport datagrams (HTTP/3 / QUIC /
+// UDP): unreliable by design, so a lost packet is simply superseded by
+// the next one instead of head-of-line blocking behind a TCP retransmit.
+//   new WebTransport('https://tuziki.com:8443/race')
+//   first datagram: 0x00 + UTF-8 JSON {room, playerId}   (hello)
+//   state    36B LE: u8 0x01 | u32 seq | f32 x,y,z,heading,speed |
+//                    u8 lap | f32 progress | u8 carIdx | u8x3 colorRGB |
+//                    u16 flags
+//   snapshot  7B header + 35B/player LE: u8 0x02 | u32 seq | u16 count |
+//                    per player: u32 id | f32 x,y,z,heading,speed |
+//                    u8 lap | f32 progress | u8 carIdx | u8x3 colorRGB |
+//                    u16 flags
+// Nicknames are not in the binary snapshot; they are resolved from the
+// WS-maintained roster table by player id.
+// flags bit0 = nitro boosting (exhaust flame on remote cars); the
+// server stores and rebroadcasts flags verbatim. The WS JSON state
+// carries the same bit as `flags` plus a `boosting` boolean.
+//
+// If WebTransport is unsupported, times out (2.5s), errors, or drops
+// mid-race, position sync falls back to the WebSocket transparently:
+//   client -> {t:'state', x,y,z,heading,speed,lap,progress,car,color}
+//   server -> {t:'snapshot', ts, players:[...]} (60Hz, incl. self)
+// While WT is active the WS carries no state/snapshot traffic. A failed
+// WT channel is retried every 15s while the WS session stays up, so a
+// transient UDP blockage heals without the player noticing.
+//
+// WS drops reconnect with exponential backoff; an explicit error (room
+// full) stops reconnecting until the user picks another room.
+
+export interface NetPlayer {
+  id: string;
+  name: string;
+  color: string;
+  car: string;
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  speed: number;
+  lap: number;
+  progress: number;
+  /** Nitro active (flags bit0) — remote exhaust flame. */
+  boosting: boolean;
+  /** Lobby ready state (WS reliable event + snapshot field). */
+  ready: boolean;
+}
+
+import { resolveMapId, type MapId } from "./track";
+
+export type { MapId };
+export type NetStatus = "connecting" | "connected" | "reconnecting" | "error" | "closed";
+
+/** Which channel currently carries the position sync. */
+export type NetChannel = "wt" | "ws";
+
+export interface NetCallbacks {
+  /** receivedAt is the local performance.now() receipt time, used as the
+      timestamp for the remote-car interpolation buffer. */
+  onWelcome: (selfId: string, color: string, room: string, players: NetPlayer[], receivedAt: number, map: MapId) => void;
+  onSnapshot: (players: NetPlayer[], receivedAt: number) => void;
+  onJoin: (player: NetPlayer) => void;
+  onLeave: (id: string) => void;
+  onReady: (id: string, ready: boolean) => void;
+  onMap: (id: string, map: MapId) => void;
+  onStart: (id: string, map: MapId) => void;
+  onEmote: (id: string, emoji: string) => void;
+  onHorn: (id: string) => void;
+  onStatus: (status: NetStatus, message?: string) => void;
+  /** Fired when position sync switches between WebTransport and WS. */
+  onChannel?: (channel: NetChannel) => void;
+}
+
+export interface StateFields {
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  speed: number;
+  lap: number;
+  progress: number;
+  car: string;
+  color: string;
+  boosting: boolean;
+}
+
+const ENDPOINT = "wss://tuziki.com/race-ws";
+const WT_ENDPOINT = "https://tuziki.com:8443/race";
+const WT_CONNECT_TIMEOUT_MS = 2500;
+const WT_RETRY_MS = 15000;
+/** State send cadence per channel: datagrams go at the server's 60Hz
+    snapshot tick; the WS fallback stays at 50Hz to leave headroom
+    under any server-side message rate limit. */
+const WT_SEND_INTERVAL_MS = 1000 / 60;
+const WS_SEND_INTERVAL_MS = 1000 / 50;
+
+/** Wire order for carIdx. The protocol names are simon/seal/han/qin/
+ *  song/yuan/seagull/fangchengbao/yangwangu9; qin/song/yuan are the
+ *  garage ids qinplus/songplus/yuanplus here. Only the index crosses
+ *  the wire; unknown indices from newer clients fall back safely. */
+const WT_CARS = [
+  "simon",
+  "seal",
+  "han",
+  "qinplus",
+  "songplus",
+  "yuanplus",
+  "seagull",
+  "fangchengbao",
+  "yangwangu9",
+] as const;
+
+// Minimal WebTransport surface (not in the ES2022 DOM lib yet).
+interface WtDatagramWriter {
+  write(data: Uint8Array): Promise<void>;
+  releaseLock(): void;
+}
+interface WtDatagramReader {
+  read(): Promise<{ done: boolean; value?: Uint8Array }>;
+  cancel(): Promise<void>;
+  releaseLock(): void;
+}
+interface WebTransportLike {
+  ready: Promise<void>;
+  closed: Promise<unknown>;
+  datagrams: {
+    readable: { getReader(): WtDatagramReader };
+    writable: { getWriter(): WtDatagramWriter };
+  };
+  close(): void;
+}
+type WebTransportCtor = new (url: string) => WebTransportLike;
+
+function webTransportCtor(): WebTransportCtor | null {
+  const ctor = (globalThis as { WebTransport?: WebTransportCtor }).WebTransport;
+  return typeof ctor === "function" ? ctor : null;
+}
+
+export class RaceNet {
+  selfId = "";
+  channel: NetChannel = "ws";
+  private cb: NetCallbacks;
+  private ws: WebSocket | null = null;
+  private room = "public";
+  private name = "兔哥";
+  private intentionalClose = false;
+  private stopReconnect = false;
+  private attempts = 0;
+  private reconnectTimer: number | undefined;
+  /** Next scheduled state send (performance.now base). An accumulator
+      schedule, not a plain "ms since last send" guard: driven from
+      requestAnimationFrame, a guard quantizes 50Hz on a 60Hz display
+      down to 30Hz (every other frame), while advancing a deadline by
+      the interval each send holds the exact average rate. */
+  private nextStateAt = 0;
+  private disposed = false;
+  /** Roster by id from WS welcome/join/leave/snapshot; supplies the
+      nicknames the binary WT snapshot does not carry. */
+  private roster = new Map<string, NetPlayer>();
+
+  // WebTransport state. wtGen invalidates async work from a torn-down
+  // session (reconnect, leave, fallback) so stale loops can't revive it.
+  private wt: WebTransportLike | null = null;
+  private wtWriter: WtDatagramWriter | null = null;
+  private wtReader: WtDatagramReader | null = null;
+  private wtGen = 0;
+  private wtSeq = 0;
+  private wtSnapshotSeq = -1;
+  private wtPendingWrites = 0;
+  private wtRetryTimer: number | undefined;
+
+  constructor(cb: NetCallbacks) {
+    this.cb = cb;
+  }
+
+  connect(room: string, name: string): void {
+    this.room = room;
+    this.name = name;
+    this.intentionalClose = false;
+    this.stopReconnect = false;
+    this.attempts = 0;
+    this.open();
+  }
+
+  /** Switch room / nickname: drop the socket and reconnect fresh. */
+  reconnectAs(room: string, name: string, force = false): void {
+    if (!force && room === this.room && name === this.name && this.ws?.readyState === WebSocket.OPEN) {
+      return;
+    }
+    this.teardownSocket();
+    this.connect(room, name);
+  }
+
+  /** Leave the room on purpose (back to garage / room picker): no
+      reconnect, and the room stops seeing this player. */
+  disconnect(): void {
+    this.intentionalClose = true;
+    window.clearTimeout(this.reconnectTimer);
+    this.teardownSocket();
+    this.selfId = "";
+    this.cb.onStatus("closed");
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.intentionalClose = true;
+    window.clearTimeout(this.reconnectTimer);
+    this.teardownSocket();
+  }
+
+  /** True while the WS session (and thus the room seat) is up. The
+      caller skips building state fields entirely when this is false. */
+  get connected(): boolean {
+    return this.ws?.readyState === WebSocket.OPEN;
+  }
+
+  sendState(fields: StateFields): void {
+    const now = performance.now();
+    if (now < this.nextStateAt) return;
+    const viaWt = this.channel === "wt" && this.wtWriter;
+    if (!viaWt && !this.connected) return;
+    const interval = viaWt ? WT_SEND_INTERVAL_MS : WS_SEND_INTERVAL_MS;
+    // Advance the deadline by one interval; if we fell a full interval
+    // behind (tab switch, long frame), restart from now instead of
+    // bursting catch-up reports the server would only supersede.
+    this.nextStateAt =
+      now - this.nextStateAt > interval ? now + interval : this.nextStateAt + interval;
+    if (viaWt) {
+      this.sendStateDatagram(fields);
+      return;
+    }
+    this.ws!.send(
+      JSON.stringify({ t: "state", ...fields, flags: fields.boosting ? 1 : 0 }),
+    );
+  }
+
+  /** Ask the server to start the race for the whole room on `map`.
+      The start broadcast comes back to everyone, sender included. */
+  sendStart(map: MapId): void {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ t: "start", map }));
+    }
+  }
+
+  sendReady(ready: boolean): void {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ t: "ready", ready }));
+    }
+  }
+
+  /** Host-only map pick; the server broadcasts it to the room. */
+  sendMap(map: MapId): void {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ t: "map", map }));
+    }
+  }
+
+  sendEmote(emoji: string): void {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ t: "emote", e: emoji }));
+    }
+  }
+
+  sendHorn(): void {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ t: "horn" }));
+    }
+  }
+
+  private setChannel(channel: NetChannel): void {
+    if (this.channel === channel) return;
+    this.channel = channel;
+    this.cb.onChannel?.(channel);
+  }
+
+  private teardownSocket(): void {
+    this.teardownWt();
+    this.roster.clear();
+    if (this.ws) {
+      this.ws.onopen = null;
+      this.ws.onmessage = null;
+      this.ws.onclose = null;
+      this.ws.onerror = null;
+      try {
+        this.ws.close();
+      } catch {
+        // already closed
+      }
+      this.ws = null;
+    }
+  }
+
+  private open(): void {
+    if (this.disposed) return;
+    window.clearTimeout(this.reconnectTimer);
+    this.teardownSocket();
+    this.cb.onStatus(this.attempts === 0 ? "connecting" : "reconnecting");
+    const url = `${ENDPOINT}?room=${encodeURIComponent(this.room)}&name=${encodeURIComponent(this.name)}`;
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(url);
+    } catch {
+      this.scheduleReconnect();
+      return;
+    }
+    this.ws = ws;
+    ws.onmessage = (event) => {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(String(event.data)) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      switch (msg.t) {
+        case "welcome": {
+          this.selfId = String(msg.id ?? "");
+          this.attempts = 0;
+          const players = asPlayers(msg.players);
+          this.roster = new Map(players.map((p) => [p.id, p]));
+          this.cb.onStatus("connected");
+          this.cb.onWelcome(
+            this.selfId,
+            String(msg.color ?? "#e8452c"),
+            String(msg.room ?? this.room),
+            players,
+            performance.now(),
+            resolveMapId(msg.map),
+          );
+          // WS session established: try to upgrade position sync to
+          // WebTransport datagrams. Failure just stays on WS.
+          void this.startWt();
+          break;
+        }
+        case "snapshot": {
+          const players = asPlayers(msg.players);
+          for (const p of players) this.roster.set(p.id, p);
+          // While WT carries positions, a WS snapshot would double-feed
+          // the interpolation buffer; roster names above still refresh.
+          if (this.channel !== "wt") {
+            this.cb.onSnapshot(players, performance.now());
+          }
+          break;
+        }
+        case "join": {
+          const [player] = asPlayers([msg.player]);
+          if (player) {
+            this.roster.set(player.id, player);
+            this.cb.onJoin(player);
+          }
+          break;
+        }
+        case "leave": {
+          const id = String(msg.id ?? "");
+          this.roster.delete(id);
+          this.cb.onLeave(id);
+          break;
+        }
+        case "ready": {
+          const id = String(msg.id ?? "");
+          const ready = msg.ready === true;
+          const known = this.roster.get(id);
+          if (known) known.ready = ready;
+          this.cb.onReady(id, ready);
+          break;
+        }
+        case "map":
+          this.cb.onMap(String(msg.id ?? ""), resolveMapId(msg.map));
+          break;
+        case "start":
+          this.cb.onStart(String(msg.id ?? ""), resolveMapId(msg.map));
+          break;
+        case "emote":
+          this.cb.onEmote(String(msg.id ?? ""), String(msg.e ?? ""));
+          break;
+        case "horn":
+          this.cb.onHorn(String(msg.id ?? ""));
+          break;
+        case "error": {
+          // e.g. room full: surface it and do not hammer reconnects.
+          this.stopReconnect = true;
+          this.teardownWt();
+          this.cb.onStatus("error", String(msg.message ?? "连接被拒绝"));
+          break;
+        }
+        default:
+          break;
+      }
+    };
+    ws.onclose = () => {
+      if (this.ws === ws) this.ws = null;
+      // The WT session is bound to this WS player; it dies with it.
+      this.teardownWt();
+      if (this.disposed || this.intentionalClose) {
+        this.cb.onStatus("closed");
+        return;
+      }
+      if (this.stopReconnect) return;
+      this.scheduleReconnect();
+    };
+    ws.onerror = () => {
+      // onclose follows and drives reconnect.
+    };
+  }
+
+  private scheduleReconnect(): void {
+    if (this.disposed || this.intentionalClose || this.stopReconnect) return;
+    this.attempts++;
+    this.cb.onStatus("reconnecting");
+    const delay = Math.min(8000, 500 * 2 ** Math.min(4, this.attempts)) + Math.random() * 300;
+    window.clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = window.setTimeout(() => this.open(), delay);
+  }
+
+  // ---- WebTransport datagram channel ----
+
+  private async startWt(): Promise<void> {
+    const Ctor = webTransportCtor();
+    if (!Ctor || this.disposed || this.intentionalClose || !this.selfId) return;
+    if (this.wt) return;
+    const gen = ++this.wtGen;
+    const room = this.room;
+    const playerId = this.selfId;
+    let wt: WebTransportLike;
+    try {
+      wt = new Ctor(WT_ENDPOINT);
+    } catch {
+      this.scheduleWtRetry(gen);
+      return;
+    }
+    this.wt = wt;
+    // A close/error at any point after this falls back to WS.
+    wt.closed.then(
+      () => this.onWtClosed(gen),
+      () => this.onWtClosed(gen),
+    );
+    try {
+      await Promise.race([
+        wt.ready,
+        new Promise<never>((_, reject) =>
+          window.setTimeout(() => reject(new Error("wt timeout")), WT_CONNECT_TIMEOUT_MS),
+        ),
+      ]);
+      if (gen !== this.wtGen) return;
+      const writer = wt.datagrams.writable.getWriter();
+      const reader = wt.datagrams.readable.getReader();
+      this.wtWriter = writer;
+      this.wtReader = reader;
+      // Hello binds this datagram session to the WS player. playerId
+      // goes as a number when the server issued a numeric id.
+      const numericId = Number(playerId);
+      const hello = JSON.stringify({
+        room,
+        playerId: playerId.trim() !== "" && Number.isFinite(numericId) ? numericId : playerId,
+      });
+      const helloBytes = new TextEncoder().encode(hello);
+      const packet = new Uint8Array(1 + helloBytes.length);
+      packet[0] = 0x00;
+      packet.set(helloBytes, 1);
+      await writer.write(packet);
+      if (gen !== this.wtGen) return;
+      this.wtSnapshotSeq = -1;
+      this.wtPendingWrites = 0;
+      this.setChannel("wt");
+      void this.readWtLoop(gen, reader);
+    } catch {
+      this.onWtClosed(gen);
+    }
+  }
+
+  private async readWtLoop(gen: number, reader: WtDatagramReader): Promise<void> {
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done || gen !== this.wtGen) return;
+        if (!value || value.length < 7 || value[0] !== 0x02) continue;
+        const players = this.parseSnapshot(value);
+        if (players) this.cb.onSnapshot(players, performance.now());
+      }
+    } catch {
+      this.onWtClosed(gen);
+    }
+  }
+
+  private parseSnapshot(bytes: Uint8Array): NetPlayer[] | null {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const seq = view.getUint32(1, true);
+    // Datagrams can arrive out of order; a stale snapshot would jerk
+    // remote cars backwards, so only strictly newer seqs feed the buffer.
+    if (this.wtSnapshotSeq >= 0 && ((seq - this.wtSnapshotSeq) | 0) <= 0) return null;
+    const count = view.getUint16(5, true);
+    if (bytes.length < 7 + count * 35) return null;
+    this.wtSnapshotSeq = seq;
+    const players: NetPlayer[] = [];
+    for (let i = 0; i < count; i++) {
+      const off = 7 + i * 35;
+      const id = String(view.getUint32(off, true));
+      const known = this.roster.get(id);
+      const carIdx = view.getUint8(off + 29);
+      const player: NetPlayer = {
+        id,
+        name: known?.name ?? "车手",
+        color: rgbHex(view.getUint8(off + 30), view.getUint8(off + 31), view.getUint8(off + 32)),
+        car: WT_CARS[carIdx] ?? known?.car ?? "seal",
+        x: view.getFloat32(off + 4, true),
+        y: view.getFloat32(off + 8, true),
+        z: view.getFloat32(off + 12, true),
+        heading: view.getFloat32(off + 16, true),
+        speed: view.getFloat32(off + 20, true),
+        lap: Math.max(1, view.getUint8(off + 24)),
+        progress: view.getFloat32(off + 25, true),
+        boosting: (view.getUint16(off + 33, true) & 1) !== 0,
+        // Ready rides the reliable WS channel; the binary snapshot
+        // must not clobber it back to false at 60Hz.
+        ready: known?.ready ?? false,
+      };
+      // Keep the roster fresh (car/color/position) for the lobby list.
+      this.roster.set(id, player);
+      players.push(player);
+    }
+    return players;
+  }
+
+  private sendStateDatagram(fields: StateFields): void {
+    const writer = this.wtWriter;
+    if (!writer) return;
+    // Never queue stale positions behind a congested datagram writer:
+    // dropping a frame is free, the next one supersedes it.
+    if (this.wtPendingWrites > 3) return;
+    const buf = new ArrayBuffer(36);
+    const view = new DataView(buf);
+    view.setUint8(0, 0x01);
+    view.setUint32(1, this.wtSeq++ >>> 0, true);
+    view.setFloat32(5, fields.x, true);
+    view.setFloat32(9, fields.y, true);
+    view.setFloat32(13, fields.z, true);
+    view.setFloat32(17, fields.heading, true);
+    view.setFloat32(21, fields.speed, true);
+    view.setUint8(25, Math.min(255, Math.max(0, Math.round(fields.lap))));
+    view.setFloat32(26, fields.progress, true);
+    const carIdx = WT_CARS.indexOf(fields.car as (typeof WT_CARS)[number]);
+    view.setUint8(30, carIdx >= 0 ? carIdx : 0);
+    const [r, g, b] = hexRgb(fields.color);
+    view.setUint8(31, r);
+    view.setUint8(32, g);
+    view.setUint8(33, b);
+    view.setUint16(34, fields.boosting ? 1 : 0, true); // flags bit0: nitro
+    const gen = this.wtGen;
+    this.wtPendingWrites++;
+    writer.write(new Uint8Array(buf)).then(
+      () => {
+        this.wtPendingWrites = Math.max(0, this.wtPendingWrites - 1);
+      },
+      () => {
+        this.wtPendingWrites = Math.max(0, this.wtPendingWrites - 1);
+        this.onWtClosed(gen);
+      },
+    );
+  }
+
+  /** WT failed or dropped: fall back to WS position sync seamlessly
+      and retry WT later while the WS session is still up. */
+  private onWtClosed(gen: number): void {
+    if (gen !== this.wtGen) return;
+    this.teardownWt();
+    if (this.disposed || this.intentionalClose || this.stopReconnect) return;
+    if (this.ws?.readyState === WebSocket.OPEN && this.selfId) {
+      this.scheduleWtRetry(this.wtGen);
+    }
+  }
+
+  private scheduleWtRetry(gen: number): void {
+    window.clearTimeout(this.wtRetryTimer);
+    this.wtRetryTimer = window.setTimeout(() => {
+      if (gen !== this.wtGen) return;
+      if (this.ws?.readyState === WebSocket.OPEN && this.selfId) {
+        void this.startWt();
+      }
+    }, WT_RETRY_MS);
+  }
+
+  private teardownWt(): void {
+    this.wtGen++;
+    window.clearTimeout(this.wtRetryTimer);
+    this.setChannel("ws");
+    const reader = this.wtReader;
+    const writer = this.wtWriter;
+    const wt = this.wt;
+    this.wtReader = null;
+    this.wtWriter = null;
+    this.wt = null;
+    this.wtPendingWrites = 0;
+    try {
+      void reader?.cancel().catch(() => {});
+    } catch {
+      // already released
+    }
+    try {
+      reader?.releaseLock();
+    } catch {
+      // already released
+    }
+    try {
+      writer?.releaseLock();
+    } catch {
+      // already released
+    }
+    try {
+      wt?.close();
+    } catch {
+      // already closed
+    }
+  }
+}
+
+function asPlayers(value: unknown): NetPlayer[] {
+  if (!Array.isArray(value)) return [];
+  const players: NetPlayer[] = [];
+  for (const raw of value) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const p = raw as Record<string, unknown>;
+    players.push({
+      id: String(p.id ?? ""),
+      name: String(p.name ?? "车手"),
+      color: typeof p.color === "string" && /^#[0-9a-fA-F]{6}$/.test(p.color) ? p.color : "#888888",
+      car: typeof p.car === "string" ? p.car : "seal",
+      x: num(p.x),
+      y: num(p.y),
+      z: num(p.z),
+      heading: num(p.heading),
+      speed: num(p.speed),
+      lap: Math.max(1, Math.round(num(p.lap)) || 1),
+      progress: num(p.progress),
+      boosting: p.boosting === true || (num(p.flags) & 1) !== 0,
+      ready: p.ready === true,
+    });
+  }
+  return players;
+}
+
+function num(value: unknown): number {
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+let hexRgbLast = "";
+let hexRgbValue: [number, number, number] = [136, 136, 136];
+function hexRgb(hex: string): [number, number, number] {
+  if (hex === hexRgbLast) return hexRgbValue;
+  const m = /^#([0-9a-fA-F]{6})$/.exec(hex);
+  const n = m ? parseInt(m[1]!, 16) : 0x888888;
+  hexRgbLast = hex;
+  hexRgbValue = [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
+  return hexRgbValue;
+}
+
+const rgbHexCache = new Map<number, string>();
+function rgbHex(r: number, g: number, b: number): string {
+  const key = (r << 16) | (g << 8) | b;
+  let hex = rgbHexCache.get(key);
+  if (hex === undefined) {
+    const part = (v: number) => v.toString(16).padStart(2, "0");
+    hex = `#${part(r)}${part(g)}${part(b)}`;
+    if (rgbHexCache.size > 64) rgbHexCache.clear();
+    rgbHexCache.set(key, hex);
+  }
+  return hex;
+}

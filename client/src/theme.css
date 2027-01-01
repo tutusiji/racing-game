@@ -1,0 +1,336 @@
+/* Web-font slot: uncomment the line below and put your font there. A web-font
+   @import must come before the Tailwind import — an @import placed after any
+   other rule is a build error, and it is reported against a line number in the
+   expanded Tailwind output, far past the end of this file, so the message
+   cannot point you at the mistake. */
+/* @import url('https://fonts.googleapis.com/css2?family=Your+Font:wght@400..700&display=swap'); */
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --text-4xl: 36px;
+  --text-4xl--line-height: 40px;
+  --text-5xl: 48px;
+  --text-5xl--line-height: 52px;
+}
+
+html,
+body {
+  /* No pull-to-refresh / rubber-band stealing driving gestures. */
+  overscroll-behavior: none;
+  background: #bfe3f2;
+  /* manipulation: no double-tap zoom, no 300ms tap delay. Panning is
+     still allowed here so the garage sheet can scroll; the canvas and
+     driving buttons opt into touch-action:none individually. */
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Long-press must never pop a callout/selection menu mid-race. */
+button,
+[role="button"],
+canvas {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: manipulation;
+}
+
+input {
+  -webkit-user-select: text;
+  user-select: text;
+  touch-action: manipulation;
+}
+
+/* Driving controls: the browser must never claim a thumb gesture for
+   scrolling, zooming, pull-to-refresh or a long-press callout. Applied to
+   the touch layer, both thumb clusters and every driving button. */
+.race-touch-control {
+  touch-action: none !important;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Hide the scrollbar on the horizontal car-picker strip. */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+:root {
+  color-scheme: light;
+  --bg: #bfe3f2;
+  --surface: #0c1b28;
+  --text: #f7f3e8;
+  --dim: #a9bfca;
+  --border: rgba(255, 255, 255, 0.14);
+  --accent: #ff5a2a;
+  --on-accent: #ffffff;
+  --radius: 18px;
+  --race-orange: #ff5a2a;
+  --race-amber: #ffc93c;
+  --race-lime: #b8f135;
+  --race-cyan: #45ddff;
+  --race-ink: #07131d;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+/* The game world is a fixed sunny palette in both system modes. The UI
+   layer is a dark glass racing cockpit that sits above that world. */
+.race-ui {
+  font-family:
+    ui-rounded, "SF Pro Rounded", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", system-ui, sans-serif;
+  text-rendering: optimizeLegibility;
+}
+
+.race-num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1, "zero" 1;
+}
+
+.race-glass {
+  background:
+    linear-gradient(145deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.02) 38%),
+    linear-gradient(160deg, rgba(10, 14, 24, 0.62), rgba(10, 14, 24, 0.56));
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow:
+    0 10px 28px rgba(3, 12, 19, 0.26),
+    0 2px 8px rgba(3, 12, 19, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  -webkit-backdrop-filter: blur(12px) saturate(1.22);
+  backdrop-filter: blur(12px) saturate(1.22);
+}
+
+.race-glass-soft {
+  background: linear-gradient(150deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.025));
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+
+.race-checker {
+  background:
+    repeating-conic-gradient(#f7f3e8 0% 25%, #101d28 0% 50%) 0 0 / 10px 10px;
+}
+
+.race-btn {
+  transition:
+    transform 150ms ease,
+    background-color 150ms ease,
+    border-color 150ms ease,
+    box-shadow 150ms ease,
+    color 150ms ease,
+    opacity 150ms ease;
+}
+.race-btn:hover {
+  transform: translateY(-1px);
+}
+.race-btn:active {
+  transform: translateY(0) scale(0.97);
+}
+.race-btn:focus-visible,
+.race-input:focus-visible {
+  outline: 2px solid var(--race-lime);
+  outline-offset: 2px;
+}
+
+.race-primary {
+  background: linear-gradient(135deg, #ff6a2b 0%, #f04424 52%, #d92f1c 100%);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow:
+    0 14px 30px rgba(232, 69, 44, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    inset 0 -2px 0 rgba(105, 16, 4, 0.28);
+}
+.race-primary:hover {
+  box-shadow:
+    0 18px 36px rgba(232, 69, 44, 0.46),
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    inset 0 -2px 0 rgba(105, 16, 4, 0.28);
+}
+
+.race-input {
+  background: rgba(10, 14, 24, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.24);
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease,
+    box-shadow 150ms ease;
+}
+.race-input:focus {
+  background: rgba(10, 14, 24, 0.62);
+  border-color: rgba(184, 241, 53, 0.72);
+  box-shadow:
+    0 0 0 3px rgba(184, 241, 53, 0.16),
+    inset 0 2px 8px rgba(0, 0, 0, 0.24);
+}
+
+.race-keycap {
+  display: inline-flex;
+  min-width: 1.4rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.45rem;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-bottom-width: 3px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.06));
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.22);
+  padding: 0.08rem 0.3rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.66rem;
+  font-weight: 800;
+  line-height: 1.15;
+  color: #fff8e8;
+  white-space: nowrap;
+}
+
+.race-perf-segment {
+  transition:
+    background-color 420ms ease,
+    box-shadow 420ms ease,
+    opacity 420ms ease,
+    transform 420ms ease;
+}
+
+.race-nitro {
+  background-image: linear-gradient(
+    100deg,
+    #45ddff 0%,
+    #b8f135 42%,
+    #ffc93c 72%,
+    #ff5a2a 100%
+  );
+  background-size: 180% 100%;
+  transition: width 180ms ease;
+}
+.race-nitro-active {
+  animation: race-nitro-flow 650ms linear infinite;
+  box-shadow: 0 0 16px rgba(184, 241, 53, 0.72);
+}
+
+.race-panel-in {
+  animation: race-panel-in 420ms cubic-bezier(0.2, 0.9, 0.24, 1.08) both;
+}
+.race-toast-in {
+  animation: race-toast-in 260ms cubic-bezier(0.2, 0.9, 0.24, 1.12) both;
+}
+.race-count-pop {
+  animation: race-count-pop 760ms cubic-bezier(0.16, 0.92, 0.24, 1.18) both;
+  text-shadow:
+    0 5px 0 rgba(7, 19, 29, 0.52),
+    0 18px 44px rgba(7, 19, 29, 0.38);
+}
+.race-pulse-dot {
+  animation: race-pulse-dot 1.7s ease-in-out infinite;
+}
+.race-spinner {
+  animation: race-spin 850ms linear infinite;
+}
+
+@keyframes race-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes race-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes race-count-pop {
+  0% {
+    opacity: 0;
+    transform: scale(1.65) rotate(-3deg);
+  }
+  28% {
+    opacity: 1;
+    transform: scale(0.94) rotate(1deg);
+  }
+  48% {
+    transform: scale(1.04) rotate(0deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes race-pulse-dot {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.5);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(74, 222, 128, 0);
+    transform: scale(1.12);
+  }
+}
+@keyframes race-nitro-flow {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0 0;
+  }
+}
+@keyframes race-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .race-panel-in,
+  .race-toast-in,
+  .race-count-pop,
+  .race-pulse-dot,
+  .race-nitro-active,
+  .race-spinner {
+    animation: none;
+  }
+  .race-btn,
+  .race-perf-segment,
+  .race-nitro {
+    transition: none;
+  }
+}
+
+/* Phone tap targets: at least 32px tall. */
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2rem;
+  }
+}
