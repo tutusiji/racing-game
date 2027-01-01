@@ -36,8 +36,10 @@
 //   client -> {t:'state', x,y,z,heading,speed,lap,progress,car,color}
 //   server -> {t:'snapshot', ts, players:[...]} (60Hz, incl. self)
 // While WT is active the WS carries no state/snapshot traffic. A failed
-// WT channel is retried every 15s while the WS session stays up, so a
-// transient UDP blockage heals without the player noticing.
+// WT channel retries with exponential backoff (15s doubling, 4min cap)
+// and gives up after 5 consecutive failures, staying on WS for the
+// session: behind a proxy every failed attempt logs a browser-level
+// network error, so unbounded retries flood the console.
 //
 // WS drops reconnect with exponential backoff; an explicit error (room
 // full) stops reconnecting until the user picks another room.
@@ -101,7 +103,14 @@ export interface StateFields {
 const ENDPOINT = "wss://tuziki.com/race-ws";
 const WT_ENDPOINT = "https://tuziki.com:8443/race";
 const WT_CONNECT_TIMEOUT_MS = 2500;
-const WT_RETRY_MS = 15000;
+/** WT retry backoff: 15s doubling to a 4min cap, and after this many
+    consecutive failures WT is given up for the session (WS carries the
+    game fine). Every failed attempt logs a browser-level network
+    error (e.g. ERR_TUNNEL_CONNECTION_FAILED behind a proxy) that page
+    code cannot suppress, so unbounded 15s retries flood the console. */
+const WT_RETRY_BASE_MS = 15000;
+const WT_RETRY_MAX_MS = 240000;
+const WT_MAX_CONSECUTIVE_FAILURES = 5;
 /** State send cadence per channel: datagrams go at the server's 60Hz
     snapshot tick; the WS fallback stays at 50Hz to leave headroom
     under any server-side message rate limit. */
@@ -109,7 +118,7 @@ const WT_SEND_INTERVAL_MS = 1000 / 60;
 const WS_SEND_INTERVAL_MS = 1000 / 50;
 
 /** Wire order for carIdx. The protocol names are simon/seal/han/qin/
- *  song/yuan/seagull/fangchengbao/yangwangu9; qin/song/yuan are the
+ *  song/yuan/seagull/fangchengbao/yangwangu9/shark; qin/song/yuan are the
  *  garage ids qinplus/songplus/yuanplus here. Only the index crosses
  *  the wire; unknown indices from newer clients fall back safely. */
 const WT_CARS = [
@@ -122,6 +131,7 @@ const WT_CARS = [
   "seagull",
   "fangchengbao",
   "yangwangu9",
+  "shark",
 ] as const;
 
 // Minimal WebTransport surface (not in the ES2022 DOM lib yet).
@@ -182,6 +192,12 @@ export class RaceNet {
   private wtSnapshotSeq = -1;
   private wtPendingWrites = 0;
   private wtRetryTimer: number | undefined;
+  /** Consecutive WT connect/drop failures; reset on a successful WT
+      session and on a fresh connect() so a new room gets a new chance. */
+  private wtFailures = 0;
+  /** When the current WT session came up; a session that dies within
+      seconds counts toward the failure cap instead of resetting it. */
+  private wtUpSince = 0;
 
   constructor(cb: NetCallbacks) {
     this.cb = cb;
@@ -193,6 +209,7 @@ export class RaceNet {
     this.intentionalClose = false;
     this.stopReconnect = false;
     this.attempts = 0;
+    this.wtFailures = 0;
     this.open();
   }
 
@@ -474,6 +491,7 @@ export class RaceNet {
       if (gen !== this.wtGen) return;
       this.wtSnapshotSeq = -1;
       this.wtPendingWrites = 0;
+      this.wtUpSince = performance.now();
       this.setChannel("wt");
       void this.readWtLoop(gen, reader);
     } catch {
@@ -572,9 +590,15 @@ export class RaceNet {
   }
 
   /** WT failed or dropped: fall back to WS position sync seamlessly
-      and retry WT later while the WS session is still up. */
+      and retry WT later while the WS session is still up, with
+      exponential backoff and a hard cap on consecutive failures. */
   private onWtClosed(gen: number): void {
     if (gen !== this.wtGen) return;
+    // A WT session that stayed up a while was healthy; only then does
+    // the consecutive-failure count reset.
+    if (this.channel === "wt" && performance.now() - this.wtUpSince > 15000) {
+      this.wtFailures = 0;
+    }
     this.teardownWt();
     if (this.disposed || this.intentionalClose || this.stopReconnect) return;
     if (this.ws?.readyState === WebSocket.OPEN && this.selfId) {
@@ -583,13 +607,23 @@ export class RaceNet {
   }
 
   private scheduleWtRetry(gen: number): void {
+    this.wtFailures++;
     window.clearTimeout(this.wtRetryTimer);
+    if (this.wtFailures >= WT_MAX_CONSECUTIVE_FAILURES) {
+      // WT is unreachable from this network (proxy/UDP blocked): stay
+      // on WS for the rest of the session instead of logging a failed
+      // connection attempt every few seconds.
+      return;
+    }
+    const delay =
+      Math.min(WT_RETRY_MAX_MS, WT_RETRY_BASE_MS * 2 ** (this.wtFailures - 1)) +
+      Math.random() * 1000;
     this.wtRetryTimer = window.setTimeout(() => {
       if (gen !== this.wtGen) return;
       if (this.ws?.readyState === WebSocket.OPEN && this.selfId) {
         void this.startWt();
       }
-    }, WT_RETRY_MS);
+    }, delay);
   }
 
   private teardownWt(): void {

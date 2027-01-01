@@ -1,5 +1,5 @@
 // Car catalog for the garage: Bruno Simon's folio car (real GLB model,
-// MIT), six BYD best-sellers, the Fangchengbao Leopard 5 and the
+// MIT), six BYD best-sellers, the Fangchengbao Leopard 5 + Shark pickup and the
 // Yangwang U9 supercar, rebuilt as flat-shaded low-poly procedural
 // models. Only the U9 carries a rear wing. Performance numbers are game tuning (1-10) and genuinely feed the
 // driving physics in engine.ts: top speed cap, acceleration, steering.
@@ -7,6 +7,7 @@
 export type CarId =
   | "simon"
   | "fangchengbao"
+  | "shark"
   | "seal"
   | "han"
   | "qinplus"
@@ -67,6 +68,22 @@ export const CARS: CarSpec[] = [
     ],
     perf: { top: 7, accel: 8, handling: 6 },
     length: 4.05,
+    glb: null,
+  },
+  {
+    id: "shark",
+    wheel: "鲨齿",
+    name: "方程豹鲨鱼",
+    brand: "方程豹 · 新能源皮卡",
+    tagline: "橙红方正皮卡，贯穿灯带加货斗，拉货也拉风",
+    colors: [
+      { name: "鲨鱼橙红", hex: "#f04a24" },
+      { name: "雪域白", hex: "#eef2f4" },
+      { name: "极夜黑", hex: "#23262b" },
+      { name: "深海蓝", hex: "#1e4a6b" },
+    ],
+    perf: { top: 8, accel: 8, handling: 6 },
+    length: 4.45,
     glb: null,
   },
   {

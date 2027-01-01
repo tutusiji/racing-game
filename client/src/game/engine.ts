@@ -30,6 +30,7 @@ export type { MapId };
 import { buildWorld, createCar, setMaxAnisotropy, type CarVisual, type World } from "./world";
 import { carById, carPhysics, resolveCarId, type CarId } from "./cars";
 import { PropField, type PropCarInput } from "./props";
+import { RapierPhysics } from "./rapier";
 
 export interface InputState {
   up: boolean;
@@ -121,6 +122,10 @@ export interface HudState {
       WebGL when it does not (or after a device-loss rebuild). Null in
       the 2D fallback / while loading. */
   backend: "webgpu" | "webgl" | null;
+  /** Physics backend: Rapier WASM vehicle/rigid-body simulation, or
+      the hand-written arcade physics while Rapier loads / if the WASM
+      module fails (the Rapier package adds ~4.2MB raw to the bundle). */
+  physics: "rapier" | "arcade";
 }
 
 /** Render quality tiers. Antialiasing is a context-creation attribute, so
@@ -309,6 +314,15 @@ export class Game {
   private world: World | null = null;
   /** Knockable obstacle props: local-only physics, never synced. */
   private props = new PropField();
+  /** Rapier WASM physics, null until loaded (or forever if the WASM
+      module fails — then the arcade stepSelf/props/collide path runs
+      exactly as before). */
+  private rapier: RapierPhysics | null = null;
+  private rapierAcc = 0;
+  private rapierPitch = 0;
+  private rapierRoll = 0;
+  private rapierGrounded = true;
+  private prevVy = 0;
   private mapId: MapId = "classic";
   private lastRampAt = 0;
   private lastObstacleToastAt = 0;
@@ -470,6 +484,20 @@ export class Game {
 
   async init(): Promise<void> {
     this.observeSize();
+    // Rapier loads in parallel with the renderer; the arcade physics
+    // drives until it lands, then the chassis teleports to the car's
+    // current logical state and takes over seamlessly.
+    void RapierPhysics.load().then((physics) => {
+      if (!physics || this.disposed) {
+        physics?.dispose();
+        return;
+      }
+      this.rapier = physics;
+      physics.setMap(this.mapId);
+      physics.syncProps(this.props);
+      physics.placeSelf(this.x, this.y, this.z, this.heading);
+      this.cb.onHud(this.hudState(performance.now()));
+    });
     const ok = await this.tryCreateRenderer();
     if (this.disposed) return;
     if (ok) {
@@ -525,6 +553,8 @@ export class Game {
     void this.renderer?.dispose().catch(() => undefined);
     this.canvas?.remove();
     void this.audio?.close().catch(() => undefined);
+    this.rapier?.dispose();
+    this.rapier = null;
   }
 
   // ---- public controls -----------------------------------------------------
@@ -567,6 +597,8 @@ export class Game {
     // Prop homes are baked from the circuit, so rebuild the field.
     this.props = new PropField();
     this.props.reset();
+    this.rapier?.setMap(map);
+    this.rapier?.syncProps(this.props);
     if (this.scene && this.mode === "3d") {
       this.world?.dispose();
       this.world = buildWorld(this.scene, map, this.props);
@@ -665,6 +697,7 @@ export class Game {
     this.dropHold = true;
     this.nearestIdx = track.nearest(this.x, this.z, -1).index;
     this.prevS = target.s;
+    this.rapier?.placeSelf(this.x, this.y, this.z, this.heading);
     this.beep(440, 0.12, 0.08);
     this.cb.onToast("复原 · 落回赛道中央");
   }
@@ -716,6 +749,7 @@ export class Game {
     this.prevS = grid.s;
     this.nearestIdx = track.nearest(this.x, this.z, -1).index;
     this.orbitAngle = grid.heading + 2.6;
+    this.rapier?.placeSelf(this.x, this.y, this.z, this.heading);
   }
 
   /** Pause/resume locally. Race clock and countdown shift by the paused
@@ -740,6 +774,7 @@ export class Game {
   startRace(): void {
     this.paused = false;
     this.props.reset(); // new race: every knockable back home
+    this.rapier?.syncProps(this.props);
     this.practiceStartAt = performance.now();
     this.distanceM = 0;
     this.topSpeedKmh = 0;
@@ -774,6 +809,7 @@ export class Game {
   parkAtGrid(): void {
     this.paused = false;
     this.props.reset();
+    this.rapier?.syncProps(this.props);
     this.placeAtGridSlot();
     this.phase = "idle";
     this.finishMs = null;
@@ -802,6 +838,7 @@ export class Game {
 
   freeDrive(): void {
     this.props.reset();
+    this.rapier?.syncProps(this.props);
     this.phase = "idle";
     this.finishMs = null;
     this.paused = false;
@@ -1348,7 +1385,7 @@ export class Game {
   private setupScene(): void {
     if (!this.renderer) return;
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(55, this.viewW / this.viewH, 0.1, 600);
+    this.camera = new THREE.PerspectiveCamera(55, this.viewW / this.viewH, 0.1, 1100);
     this.camera.position.copy(this.camPos);
     this.world = buildWorld(this.scene, this.mapId, this.props);
     this.selfVisual = createCar(this.selfColor, this.selfCarId);
@@ -1467,15 +1504,34 @@ export class Game {
     // player's parked car while they are choosing a model.
     if (!this.preview) {
       const held = this.phase === "countdown";
-      const sub = Math.max(1, Math.ceil(dt / (1 / 90)));
-      const sdt = dt / sub;
-      for (let i = 0; i < sub; i++) {
-        if (!held) this.stepSelf(sdt);
-        this.stepAi(sdt, now, held);
+      if (this.rapier) {
+        // Fixed 60Hz physics, decoupled from the render rate: the
+        // accumulator absorbs frame jitter, capped at 3 steps so a
+        // slow frame never spirals. AI logic steps in lockstep so
+        // its kinematic body tracks the logical car.
+        this.rapierAcc = Math.min(this.rapierAcc + dt, 3 / 60);
+        while (this.rapierAcc >= 1 / 60) {
+          this.rapierAcc -= 1 / 60;
+          this.stepAi(1 / 60, now, held);
+          this.stepSelfRapier(1 / 60, held, now);
+        }
+        for (const impact of this.rapier.impacts.splice(0)) {
+          this.handlePropImpact(impact.kind, impact.strength, now);
+        }
+      } else {
+        const sub = Math.max(1, Math.ceil(dt / (1 / 90)));
+        const sdt = dt / sub;
+        for (let i = 0; i < sub; i++) {
+          if (!held) this.stepSelf(sdt);
+          this.stepAi(sdt, now, held);
+        }
+        if (this.mapId === "obstacle") this.stepProps(dt, now);
       }
-      if (this.mapId === "obstacle") this.stepProps(dt, now);
       this.collide(now);
       this.updateProgress(now);
+      const fwdAbs = Math.abs(this.forwardSpeed());
+      this.distanceM += fwdAbs * dt;
+      this.topSpeedKmh = Math.max(this.topSpeedKmh, Math.round(fwdAbs * 3.6));
     }
     this.stepRemotes(dt, now);
 
@@ -1613,6 +1669,116 @@ export class Game {
       fwd > 4 && fwdX * near.sample.tx + fwdZ * near.sample.tz < -0.35;
     if (this.offTrack && Math.abs(fwd) > 6 && !this.reducedMotion) {
       this.shake = Math.max(this.shake, 0.05);
+    }
+  }
+
+  /** Rapier-backed self step: feed input + car tuning to the vehicle
+      controller, sync AI/remote kinematic bodies, then write the
+      chassis state back into the logical fields everything else reads
+      (sync, HUD, progress, camera). Gameplay rules (auto-throttle,
+      nitro, jump, respawn drop, off-track slowdown, ramp toast) match
+      the arcade stepSelf. */
+  private stepSelfRapier(dt: number, held: boolean, now: number): void {
+    const rapier = this.rapier!;
+    const near = track.nearest(this.x, this.z, this.nearestIdx);
+    this.nearestIdx = near.index;
+    this.offTrack = near.dist > ROAD_HALF_WIDTH + 0.4;
+
+    for (const car of this.ai) {
+      rapier.syncOther(`ai-${car.name}`, car.x, car.y, car.z, car.heading, car.active);
+    }
+    for (const car of this.remotes.values()) {
+      rapier.syncOther(
+        car.state.playerId,
+        car.x + car.offsetX,
+        car.y,
+        car.z + car.offsetZ,
+        car.heading,
+        true,
+      );
+    }
+
+    const phys = carPhysics(carById(this.selfCarId));
+    const throttle = this.effectiveThrottle();
+    const boost = this.input.boost && throttle;
+    const offFactor = this.offTrack ? 0.46 : 1;
+    const jump = this.jumpQueued;
+    this.jumpQueued = false;
+    const state = rapier.step(
+      dt,
+      {
+        throttle,
+        brake: this.input.down,
+        boost,
+        steer: (this.input.left ? 1 : 0) - (this.input.right ? 1 : 0),
+        jumpQueued: jump && !held,
+        held,
+        offTrack: this.offTrack,
+        topSpeed: phys.topSpeed * offFactor,
+        boostSpeed: phys.boostSpeed * offFactor,
+        accel: phys.accel,
+        boostAccel: phys.boostAccel,
+        handling: carById(this.selfCarId).perf.handling,
+      },
+      this.props,
+    );
+    if (jump && state.grounded) this.beep(520, 0.12, 0.1);
+
+    // Landing cushion on touchdown, respawn drop release.
+    if (state.grounded && !this.rapierGrounded) {
+      if (this.prevVy < -3.5 && !this.reducedMotion) {
+        this.landSquash = Math.min(1, -this.prevVy / 12);
+        this.shake = Math.max(this.shake, 0.12);
+      }
+      this.dropHold = false;
+    }
+    this.prevVy = state.vy;
+    this.rapierGrounded = state.grounded;
+
+    this.x = state.x;
+    this.z = state.z;
+    this.y = state.y;
+    this.vy = state.vy;
+    this.heading = state.heading;
+    this.velX = state.velX;
+    this.velZ = state.velZ;
+    this.wheelSpin = -state.wheelSpin;
+    this.steerVis = clamp(state.steerAngle / 0.55, -1, 1);
+    this.rapierPitch = state.pitch;
+    this.rapierRoll = state.roll;
+
+    // World boundary: keep the car inside the grass disc.
+    const r = Math.hypot(this.x, this.z);
+    if (r > 300) {
+      const k = 300 / r;
+      this.x *= k;
+      this.z *= k;
+      rapier.placeSelf(this.x, this.y, this.z, this.heading);
+    }
+
+    const fwd = state.forwardSpeed;
+    this.wrongWay =
+      fwd > 4 &&
+      Math.cos(this.heading) * near.sample.tx +
+        Math.sin(this.heading) * near.sample.tz <
+        -0.35;
+    if (this.offTrack && Math.abs(fwd) > 6 && !this.reducedMotion) {
+      this.shake = Math.max(this.shake, 0.05);
+    }
+    // Ramp launch toast (the wedge collider does the actual launch).
+    if (this.mapId === "obstacle" && fwd > 8 && now - this.lastRampAt > 900) {
+      for (const o of OBSTACLES) {
+        if (o.kind !== "ramp") continue;
+        let ds = near.sample.s - o.s;
+        if (ds > track.length / 2) ds -= track.length;
+        if (ds < -track.length / 2) ds += track.length;
+        if (Math.abs(ds) < 2.4 && Math.abs(near.lateral - o.lateral) < 2.1) {
+          this.lastRampAt = now;
+          this.beep(620, 0.14, 0.1);
+          this.cb.onToast("跳台起飞！");
+          break;
+        }
+      }
     }
   }
 
@@ -1844,26 +2010,34 @@ export class Game {
       });
     }
     const impact = this.props.step(dt, cars, now);
-    if (!impact) return;
+    if (impact) this.handlePropImpact(impact.kind, impact.strength, now);
+  }
+
+  /** Toast + thud + shake for a prop hit, shared by the arcade prop
+      field and the Rapier rigid bodies. */
+  private handlePropImpact(
+    kind: "barrier" | "cone" | "tire" | "crate" | "barrel",
+    strength: number,
+    now: number,
+  ): void {
     if (now - this.lastThudAt > 180) {
       this.lastThudAt = now;
-      const weight =
-        impact.kind === "barrier" ? 1 : impact.kind === "cone" ? 0.35 : 0.65;
-      this.thud(clamp((impact.strength / 18) * weight + 0.15, 0.12, 1));
-      if (!this.reducedMotion && impact.kind !== "cone") {
-        this.shake = Math.max(this.shake, impact.kind === "barrier" ? 0.2 : 0.1);
+      const weight = kind === "barrier" ? 1 : kind === "cone" ? 0.35 : 0.65;
+      this.thud(clamp((strength / 18) * weight + 0.15, 0.12, 1));
+      if (!this.reducedMotion && kind !== "cone") {
+        this.shake = Math.max(this.shake, kind === "barrier" ? 0.2 : 0.1);
       }
     }
-    if (impact.strength > 9 && now - this.lastObstacleToastAt > 3200) {
+    if (strength > 9 && now - this.lastObstacleToastAt > 3200) {
       this.lastObstacleToastAt = now;
       this.cb.onToast(
-        impact.kind === "barrier"
+        kind === "barrier"
           ? "路障撞飞了！"
-          : impact.kind === "tire"
+          : kind === "tire"
             ? "轮胎堆撞散了！"
-            : impact.kind === "barrel"
+            : kind === "barrel"
               ? "油桶滚起来了！"
-              : impact.kind === "crate"
+              : kind === "crate"
                 ? "木箱撞碎散了！"
                 : "锥桶飞了！",
       );
@@ -1887,7 +2061,9 @@ export class Game {
       impulse: (dvx: number, dvz: number) => void;
       yaw: (dHeading: number) => void;
     }
-    const bodies: Body[] = [
+    const bodies: Body[] = this.rapier
+      ? []
+      : [
       {
         x: this.x,
         z: this.z,
@@ -1906,7 +2082,7 @@ export class Game {
           this.steerVis = clamp(this.steerVis + d * 2.2, -1, 1);
         },
       },
-    ];
+        ];
     for (const car of this.ai) {
       if (!car.active) continue;
       const sm = track.at(car.s);
@@ -2091,11 +2267,14 @@ export class Game {
     if (this.shadowMapOn) this.world?.followShadow(this.x, this.z);
 
     if (this.selfVisual) {
-      const roll = clamp(-this.steerVis * Math.abs(this.forwardSpeed()) * 0.0022, -0.09, 0.09);
+      const roll = this.rapier
+        ? clamp(this.rapierRoll, -0.35, 0.35)
+        : clamp(-this.steerVis * Math.abs(this.forwardSpeed()) * 0.0022, -0.09, 0.09);
       const selfS = track.samples[this.nearestIdx]?.s ?? 0;
-      const selfPitch =
-        Math.atan(slopeAt(selfS, this.mapId)) +
-        clamp(this.vy * 0.012, -0.14, 0.2);
+      const selfPitch = this.rapier
+        ? clamp(this.rapierPitch, -0.5, 0.5)
+        : Math.atan(slopeAt(selfS, this.mapId)) +
+          clamp(this.vy * 0.012, -0.14, 0.2);
       this.placeVisual(
         this.selfVisual,
         this.x,
@@ -2480,6 +2659,7 @@ export class Game {
       msaa: this.msaaOn,
       shadowMap: this.shadowMapOn ? QUALITY_TIERS[this.quality].shadowMap : 0,
       backend: this.mode === "3d" ? this.backend : null,
+      physics: this.rapier ? "rapier" : "arcade",
     };
   }
 

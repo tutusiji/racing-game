@@ -234,9 +234,9 @@ function sortRoster(players: NetPlayer[]): NetPlayer[] {
 }
 
 const MAP_CARDS: Array<{ id: MapId; name: string; desc: string }> = [
-  { id: "classic", name: "经典肾形", desc: "葫芦弯道 · 平坦土路纯拼速度" },
-  { id: "obstacle", name: "障碍赛", desc: "S弯发夹弯 · 撞飞路障 · 跳台起飞" },
-  { id: "mountain", name: "山地赛", desc: "盘山弯道 · 起伏坡道上下山" },
+  { id: "classic", name: "经典肾形", desc: "加长葫芦弯道 · 平坦土路纯拼速度" },
+  { id: "obstacle", name: "障碍赛", desc: "加长S弯发夹弯 · 撞飞路障 · 跳台起飞" },
+  { id: "mountain", name: "山地赛", desc: "盘山连环弯 · 波澜起伏少直道" },
 ];
 
 const MAP_THUMB_BG: Record<MapId, string> = {
@@ -1302,7 +1302,7 @@ export function App() {
                   ? `2D 兜底 · ${hud.fps} FPS`
                   : `${hud?.fps ?? 0} FPS · ${hud?.drawCalls ?? 0} DC · ${((hud?.triangles ?? 0) / 1000).toFixed(0)}k 面`}
                 {hud?.mode === "3d"
-                  ? ` · ${hud.backend === "webgpu" ? "WebGPU" : "WebGL"} · 画质${QUALITY_TIERS[hud.quality].label} ${hud.pixelRatio}x · MSAA${hud.msaa ? "开" : "关"}${hud.shadowMap > 0 ? ` · 阴影${hud.shadowMap}` : ""}`
+                  ? ` · ${hud.backend === "webgpu" ? "WebGPU" : "WebGL"} · ${hud.physics === "rapier" ? "Rapier物理" : "手写物理"} · 画质${QUALITY_TIERS[hud.quality].label} ${hud.pixelRatio}x · MSAA${hud.msaa ? "开" : "关"}${hud.shadowMap > 0 ? ` · 阴影${hud.shadowMap}` : ""}`
                   : ""}
               </p>
             </div>
@@ -1418,7 +1418,7 @@ export function App() {
               </div>
               {hud?.mode === "3d" && (
                 <p className="race-num mt-0.5 hidden font-mono text-[10px] leading-relaxed whitespace-nowrap text-white/42 sm:block">
-                  {hud.backend === "webgpu" ? "WebGPU" : "WebGL"} · 画质{QUALITY_TIERS[hud.quality].label} · {hud.pixelRatio}x · MSAA{hud.msaa ? "开" : "关"}
+                  {hud.backend === "webgpu" ? "WebGPU" : "WebGL"} · {hud.physics === "rapier" ? "Rapier物理" : "手写物理"} · 画质{QUALITY_TIERS[hud.quality].label} · {hud.pixelRatio}x · MSAA{hud.msaa ? "开" : "关"}
                   {hud.shadowMap > 0 ? ` · 阴影${hud.shadowMap}` : ""}
                 </p>
               )}
@@ -2671,6 +2671,7 @@ export function App() {
             <div className="mt-2 space-y-1 rounded-xl border border-white/8 bg-black/18 p-2.5 text-[11px] leading-relaxed text-white/58">
               <p>撞到其他车会互相弹开，草地会减速。</p>
               <p>画质在选车面板切换（流畅 / 均衡 / 精致），帧率持续偏低会自动降一档。渲染优先 WebGPU，浏览器不支持时自动切 WebGL，状态栏会标明当前后端。</p>
+              <p>物理由 Rapier WASM 驱动（车辆悬挂、车车与障碍物刚体碰撞），该引擎让游戏包体积增加了约 4.2MB；加载失败时自动回退手写物理，状态栏会标明当前物理后端。</p>
             </div>
             <button
               type="button"
@@ -2986,6 +2987,8 @@ function CarSilhouette({ carId, className }: { carId: CarId; className?: string 
   const body =
     carId === "yangwangu9"
       ? "M2 29 L10 24 Q22 20 34 13 Q42 8 54 10 Q66 12 74 18 L90 21 Q95 22 95 27 L95 30 L84 30 A8 8 0 0 0 68 30 L33 30 A8 8 0 0 0 17 30 L3 30 Q1 30 2 29 Z"
+      : carId === "shark"
+      ? "M3 30 L3 18 L34 18 L38 9 Q39 7 43 7 L64 7 Q68 7 70 11 L76 18 L90 19 Q94 20 94 25 L94 30 L84 30 A8 8 0 0 0 68 30 L34 30 A8 8 0 0 0 18 30 Z"
       : carId === "fangchengbao"
       ? "M8 28 L8 13 Q8 9 13 9 L58 8 Q64 8 68 12 L76 17 L88 19 Q93 20 93 25 L93 30 L84 30 A8 8 0 0 0 68 30 L34 30 A8 8 0 0 0 18 30 L9 30 Q7 30 8 28 Z"
       : carId === "songplus" || carId === "yuanplus"
@@ -2999,7 +3002,7 @@ function CarSilhouette({ carId, className }: { carId: CarId; className?: string 
     <svg aria-hidden="true" viewBox="0 0 96 38" className={className} fill="none">
       <path d={body} fill="currentColor" opacity="0.9" />
       <path
-        d={carId === "fangchengbao" || carId === "songplus" || carId === "yuanplus" ? "M18 13 L29 11 L38 11 L38 17 L16 17 Z M42 11 L51 14 L58 17 L42 17 Z" : "M31 15 Q39 10 48 11 L56 16 L31 17 Z"}
+        d={carId === "shark" ? "M42 11 L63 11 L68 17 L40 17 Z" : carId === "fangchengbao" || carId === "songplus" || carId === "yuanplus" ? "M18 13 L29 11 L38 11 L38 17 L16 17 Z M42 11 L51 14 L58 17 L42 17 Z" : "M31 15 Q39 10 48 11 L56 16 L31 17 Z"}
         fill="#0c1b28"
         opacity="0.72"
       />
@@ -3007,6 +3010,12 @@ function CarSilhouette({ carId, className }: { carId: CarId; className?: string 
         <>
           <path d="M1 8 H17 L14 12 H3 Z" fill="currentColor" opacity="0.95" />
           <path d="M10 12 L13 21" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+        </>
+      )}
+      {carId === "shark" && (
+        <>
+          <path d="M36 18 L36 10 M36 10 L44 10" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" fill="none" />
+          <path d="M5 15 H32" stroke="rgba(255,255,255,0.55)" strokeWidth="2" strokeLinecap="round" />
         </>
       )}
       {carId === "fangchengbao" && (

@@ -92,7 +92,7 @@ export function buildWorld(
   const rng = mulberry32(20261231);
   const sky = map === "mountain" ? 0xa8d4ee : PALETTE.sky;
   scene.background = new THREE.Color(sky);
-  scene.fog = new THREE.Fog(sky, 95, 265);
+  scene.fog = new THREE.Fog(sky, 150, 440);
 
   root.add(new THREE.HemisphereLight(0xeaf6ff, 0x6aa84f, 1.05));
   const sun = new THREE.DirectionalLight(0xfff2d8, 1.9);
@@ -118,7 +118,7 @@ export function buildWorld(
 
   // ---- ground -------------------------------------------------------------
   const ground = new THREE.Mesh(
-    new THREE.CircleGeometry(270, 72).rotateX(-Math.PI / 2),
+    new THREE.CircleGeometry(470, 72).rotateX(-Math.PI / 2),
     lambert(PALETTE.grass, false),
   );
   ground.receiveShadow = true;
@@ -230,7 +230,7 @@ export function buildWorld(
 
   // ---- fences (outside of the loop) -------------------------------------------
   {
-    const spacing = 4.6;
+    const spacing = 5.6;
     const count = Math.floor(track.length / spacing);
     const postGeo = new THREE.BoxGeometry(0.2, 1.05, 0.2);
     const posts = new THREE.InstancedMesh(postGeo, lambert(PALETTE.woodDark), count);
@@ -269,7 +269,7 @@ export function buildWorld(
     let lastIdx = -100;
     for (let i = 0; i < track.samples.length; i += 4) {
       const sm = track.samples[i]!;
-      if (sm.curvature > 0.34 && i - lastIdx > 55) {
+      if (sm.curvature > 0.42 && i - lastIdx > 40) {
         const side = sm.x * sm.nx + sm.z * sm.nz >= 0 ? 1 : -1;
         const off = ROAD_HALF_WIDTH + 1.5;
         spots.push({ x: sm.x + sm.nx * off * side, z: sm.z + sm.nz * off * side, s: sm.s });
@@ -476,7 +476,7 @@ export function buildWorld(
     const swayPhase = float(instanceIndex).mul(2.399963);
     const sway = sin(time.mul(2.2).add(swayPhase)).mul(positionLocal.y).mul(0.32);
     mat.positionNode = positionLocal.add(vec3(sway, 0, sway.mul(0.6)));
-    const COUNT = 9000;
+    const COUNT = 15000;
     const grass = new THREE.InstancedMesh(blade, mat, COUNT);
     const dummy = new THREE.Object3D();
     const cA = new THREE.Color(PALETTE.grassDark);
@@ -485,7 +485,7 @@ export function buildWorld(
     let placed = 0;
     let guard = 0;
     while (placed < COUNT && guard++ < COUNT * 6) {
-      const r = Math.sqrt(rng()) * 175;
+      const r = Math.sqrt(rng()) * 305;
       const a = rng() * Math.PI * 2;
       const x = Math.cos(a) * r;
       const z = Math.sin(a) * r;
@@ -508,6 +508,9 @@ export function buildWorld(
   // ---- trees, flowers, rocks -----------------------------------------------------
   const treeBlobs = scatterProps(root, rng, map);
 
+  // ---- giant cartoon NPCs flanking the road ----
+  const npcs = placeNpcs(root, rng, map);
+
   // ---- hills ring + clouds ---------------------------------------------------------
   {
     const hillGeo = new THREE.ConeGeometry(1, 1, 7);
@@ -517,9 +520,9 @@ export function buildWorld(
     const cB = new THREE.Color(PALETTE.hillFar);
     for (let i = 0; i < 16; i++) {
       const a = (i / 16) * Math.PI * 2 + rng() * 0.25;
-      const r = 205 + rng() * 35;
-      const w = 42 + rng() * 34;
-      const h = (20 + rng() * 18) * (map === "mountain" ? 1.7 : 1);
+      const r = 355 + rng() * 65;
+      const w = 72 + rng() * 56;
+      const h = (34 + rng() * 30) * (map === "mountain" ? 1.7 : 1);
       dummy.position.set(Math.cos(a) * r, h / 2 - 1, Math.sin(a) * r);
       dummy.scale.set(w, h, w);
       dummy.rotation.set(0, rng() * Math.PI, 0);
@@ -538,13 +541,13 @@ export function buildWorld(
     let idx = 0;
     for (let c = 0; c < 16; c++) {
       const a = rng() * Math.PI * 2;
-      const r = 40 + rng() * 150;
+      const r = 60 + rng() * 270;
       const cx = Math.cos(a) * r;
       const cz = Math.sin(a) * r;
-      const cy = 44 + rng() * 16;
+      const cy = 62 + rng() * 26;
       for (let p = 0; p < 5; p++) {
         dummy.position.set(cx + (rng() - 0.5) * 9, cy + (rng() - 0.5) * 1.6, cz + (rng() - 0.5) * 5);
-        const s = 2.6 + rng() * 2.6;
+        const s = 3.6 + rng() * 3.6;
         dummy.scale.set(s, s * 0.55, s * 0.8);
         dummy.rotation.set(0, rng() * Math.PI, 0);
         dummy.updateMatrix();
@@ -568,6 +571,12 @@ export function buildWorld(
   return {
     update(timeSec: number) {
       clouds.rotation.y = timeSec * 0.004;
+      for (const npc of npcs) {
+        npc.group.position.y =
+          npc.baseY + npc.hover + Math.sin(timeSec * 1.7 + npc.phase) * npc.bobAmp;
+        npc.group.rotation.z = Math.sin(timeSec * 1.25 + npc.phase) * 0.028;
+        if (npc.spin) npc.spin.rotation.x = timeSec * 7;
+      }
       // Sync knockable prop matrices; sleeping props cost nothing.
       for (const { mesh, list } of propMeshes) {
         let changed = false;
@@ -601,6 +610,10 @@ export function buildWorld(
       scene.remove(root);
       root.traverse((node) => {
         if (node instanceof THREE.InstancedMesh) node.dispose();
+        if (node instanceof THREE.Sprite) {
+          node.material.map?.dispose();
+          node.material.dispose();
+        }
         if (node instanceof THREE.Mesh || node instanceof THREE.Points) {
           node.geometry.dispose();
           const mats = Array.isArray(node.material) ? node.material : [node.material];
@@ -702,8 +715,8 @@ function scatterProps(scene: THREE.Object3D, rng: () => number, map: MapId = "cl
 
   // Trees: shared spots for trunk / canopy / blob shadow.
   const treeSpots: Array<{ x: number; z: number; s: number; pine: boolean }> = [];
-  for (let i = 0; i < 240; i++) {
-    const spot = pickSpot(ROAD_HALF_WIDTH + 4.5, 185);
+  for (let i = 0; i < 440; i++) {
+    const spot = pickSpot(ROAD_HALF_WIDTH + 4.5, 325);
     if (spot) treeSpots.push({ ...spot, s: 0.8 + rng() * 0.9, pine: rng() < (map === "mountain" ? 0.78 : 0.32) });
   }
   const roundTrees = treeSpots.filter((t) => !t.pine);
@@ -786,11 +799,11 @@ function scatterProps(scene: THREE.Object3D, rng: () => number, map: MapId = "cl
   const flowers = new THREE.InstancedMesh(
     new THREE.IcosahedronGeometry(0.17, 0),
     lambert(0xffffff),
-    600,
+    950,
   );
   let placed = 0;
-  for (let i = 0; i < 600; i++) {
-    const spot = pickSpot(ROAD_HALF_WIDTH + 1.1, 165);
+  for (let i = 0; i < 950; i++) {
+    const spot = pickSpot(ROAD_HALF_WIDTH + 1.1, 295);
     if (!spot) continue;
     dummy.position.set(spot.x, 0.38, spot.z);
     dummy.scale.setScalar(0.8 + rng() * 0.7);
@@ -808,11 +821,11 @@ function scatterProps(scene: THREE.Object3D, rng: () => number, map: MapId = "cl
   const rocks = new THREE.InstancedMesh(
     new THREE.DodecahedronGeometry(0.65, 1),
     lambert(PALETTE.rock),
-    150,
+    260,
   );
   placed = 0;
-  for (let i = 0; i < 150; i++) {
-    const spot = pickSpot(ROAD_HALF_WIDTH + 2.2, 180);
+  for (let i = 0; i < 260; i++) {
+    const spot = pickSpot(ROAD_HALF_WIDTH + 2.2, 315);
     if (!spot) continue;
     dummy.position.set(spot.x, 0.22, spot.z);
     dummy.scale.set(0.6 + rng() * 1.3, 0.5 + rng() * 0.8, 0.6 + rng() * 1.3);
@@ -823,6 +836,495 @@ function scatterProps(scene: THREE.Object3D, rng: () => number, map: MapId = "cl
   rocks.count = placed;
   scene.add(rocks);
   return shadows;
+}
+
+
+// ---- giant cartoon NPCs ------------------------------------------------------
+// Oversized mascot statues flanking the road on every map: procedural
+// low-poly figures (merged vertex-colored parts, one mesh each) with a
+// name plate, a soft blob shadow and a gentle idle bob/sway. They face
+// slightly toward oncoming cars so drivers meet them face-first.
+
+interface NpcAnimator {
+  group: THREE.Group;
+  baseY: number;
+  phase: number;
+  hover: number;
+  bobAmp: number;
+  spin: THREE.Object3D | null;
+}
+
+type Parts = THREE.BufferGeometry[];
+
+/** Push one transformed, painted primitive into a merge list. */
+function part(
+  parts: Parts,
+  geo: THREE.BufferGeometry,
+  color: number,
+  x = 0, y = 0, z = 0,
+  rx = 0, ry = 0, rz = 0,
+  sx = 1, sy = 1, sz = 1,
+): void {
+  geo.scale(sx, sy, sz);
+  if (rx) geo.rotateX(rx);
+  if (ry) geo.rotateY(ry);
+  if (rz) geo.rotateZ(rz);
+  geo.translate(x, y, z);
+  parts.push(paintGeo(geo, color));
+}
+
+const box = (w: number, h: number, d: number) => new THREE.BoxGeometry(w, h, d);
+const sph = (r: number) => new THREE.SphereGeometry(r, 14, 10);
+const cyl = (rt: number, rb: number, h: number, seg = 12) =>
+  new THREE.CylinderGeometry(rt, rb, h, seg);
+const cone = (r: number, h: number, seg = 12) => new THREE.ConeGeometry(r, h, seg);
+const tor = (r: number, t: number, arc = Math.PI * 2) =>
+  new THREE.TorusGeometry(r, t, 10, 24, arc);
+
+/** Arm: tapered cylinder from shoulder, angled by rz (sign = side),
+    with a sphere hand at the end. Returns nothing; appends to parts. */
+function arm(
+  parts: Parts, sleeve: number, hand: number,
+  sx: number, sy: number, rz: number, len = 4.2, r = 0.72,
+): void {
+  const dx = Math.sin(rz) * len;
+  const dy = -Math.cos(rz) * len;
+  part(parts, cyl(r * 0.82, r, len), sleeve, sx + dx / 2, sy + dy / 2, 0, 0, 0, rz);
+  part(parts, sph(r * 1.08), hand, sx + dx, sy + dy, 0);
+}
+
+/** Two dark eyes with white glints on a face centred (0, y, z). */
+function eyes(parts: Parts, y: number, z: number, gap: number, r = 0.34, color = 0x1c2430): void {
+  for (const s of [-1, 1]) {
+    part(parts, sph(r), color, s * gap, y, z, 0, 0, 0, 1, 1.25, 0.55);
+    part(parts, sph(r * 0.36), 0xffffff, s * gap + r * 0.3, y + r * 0.45, z + r * 0.4);
+  }
+}
+
+interface NpcBuild {
+  parts: Parts;
+  height: number;
+  /** Extra unmerged mesh (glowing eyes, spinning wheels). */
+  extra?: THREE.Object3D;
+  hover?: number;
+}
+
+function buildNaruto(): NpcBuild {
+  const p: Parts = [];
+  const orange = 0xf07d18, blue = 0x2456a6, skin = 0xf6c89a, hair = 0xf7d038;
+  for (const s of [-1, 1]) {
+    part(p, cyl(0.92, 1.02, 4.4), orange, s * 1.15, 2.5, 0);
+    part(p, box(1.5, 0.85, 2.5), blue, s * 1.15, 0.45, 0.45);
+  }
+  part(p, sph(1), orange, 0, 7.1, 0, 0, 0, 0, 2.65, 3.1, 2.0);
+  part(p, cyl(1.55, 1.95, 1.15), blue, 0, 9.55, 0);
+  part(p, box(0.42, 4.6, 0.3), 0x2b2b33, 0, 7.0, 1.92);
+  part(p, cyl(0.85, 0.85, 0.24), 0xe8452c, 0, 8.15, 1.95, Math.PI / 2);
+  arm(p, orange, skin, -2.45, 8.9, 0.55);
+  arm(p, orange, skin, 2.45, 8.9, -2.65); // waving arm up
+  part(p, sph(2.3), skin, 0, 11.9, 0);
+  // Spiky blond hair: cones fanned over the crown.
+  for (let i = 0; i < 11; i++) {
+    const a = (i / 10 - 0.5) * 2.2;
+    part(p, cone(0.78, 2.5, 7), hair,
+      Math.sin(a) * 1.85, 13.7 + Math.cos(a) * 0.75, -Math.abs(Math.sin(a)) * 0.5,
+      -0.25, 0, -a * 0.95);
+  }
+  part(p, cone(0.8, 2.7, 7), hair, 0, 14.6, 0.35, 0.35);
+  // Forehead protector: blue band + steel plate.
+  part(p, cyl(2.38, 2.38, 1.0, 20), blue, 0, 12.85, 0);
+  part(p, box(2.5, 0.92, 0.34), 0xb9c4cc, 0, 12.85, 2.18);
+  part(p, cyl(0.3, 0.3, 0.14), 0x5a6672, 0, 12.85, 2.4, Math.PI / 2);
+  eyes(p, 11.75, 2.08, 0.85, 0.36, 0x2456a6);
+  for (const s of [-1, 1]) {
+    for (let i = 0; i < 3; i++) {
+      part(p, box(0.95, 0.13, 0.12), 0x8a5a34, s * 1.62, 11.15 - i * 0.34, 1.72, 0, s * 0.5, s * -0.12);
+    }
+  }
+  part(p, box(0.85, 0.22, 0.2), 0xb06a3c, 0, 10.55, 2.12);
+  return { parts: p, height: 15.6 };
+}
+
+function buildBugs(): NpcBuild {
+  const p: Parts = [];
+  const grey = 0x9aa3ad, white = 0xf7f4ec, pink = 0xf2a7bb;
+  for (const s of [-1, 1]) {
+    part(p, sph(1), grey, s * 1.25, 0.55, 1.15, 0, 0, 0, 1.05, 0.55, 2.3);
+    part(p, cyl(0.8, 0.95, 3.4), grey, s * 1.25, 2.4, 0);
+  }
+  part(p, sph(1), grey, 0, 6.0, 0, 0, 0, 0, 2.45, 3.5, 2.05);
+  part(p, sph(1), white, 0, 5.7, 1.05, 0, 0, 0, 1.7, 2.85, 1.25);
+  arm(p, grey, white, -2.3, 8.2, 0.7, 4.0, 0.6);
+  arm(p, grey, white, 2.3, 8.2, -1.15, 4.0, 0.6);
+  // Carrot in the raised hand.
+  part(p, cone(0.55, 2.6, 10), 0xf07d18, 5.6, 7.6, 0.3, Math.PI * 0.82, 0, -0.5);
+  part(p, cone(0.5, 1.3, 8), 0x37b24d, 6.15, 8.9, 0.3, 0, 0, -0.45);
+  part(p, sph(2.25), grey, 0, 10.9, 0);
+  part(p, sph(1), white, 0, 10.15, 1.55, 0, 0, 0, 1.55, 1.05, 1.05);
+  part(p, sph(0.42), pink, 0, 10.95, 2.42);
+  part(p, box(0.95, 0.95, 0.3), white, 0, 9.25, 2.05);
+  part(p, box(0.12, 0.95, 0.32), 0xc9c2b2, 0, 9.25, 2.06);
+  for (const s of [-1, 1]) {
+    part(p, sph(1), white, s * 0.72, 11.55, 1.78, 0, 0, 0, 0.52, 0.95, 0.5);
+    part(p, sph(0.3), 0x1c2430, s * 0.72, 11.7, 2.18, 0, 0, 0, 1, 1.3, 0.6);
+    // Long ears with pink inners.
+    part(p, sph(1), grey, s * 1.05, 15.1, -0.15, -0.1, 0, s * -0.16, 0.62, 3.3, 0.34);
+    part(p, sph(1), pink, s * 1.02, 15.0, 0.16, -0.1, 0, s * -0.16, 0.36, 2.7, 0.18);
+  }
+  return { parts: p, height: 18.2 };
+}
+
+function buildMario(): NpcBuild {
+  const p: Parts = [];
+  const red = 0xe03428, blue = 0x2456c8, skin = 0xf6c89a, brown = 0x6b4423;
+  for (const s of [-1, 1]) {
+    part(p, sph(1), brown, s * 1.35, 0.62, 0.85, 0, 0, 0, 1.25, 0.68, 2.15);
+    part(p, cyl(1.0, 1.1, 2.9), blue, s * 1.35, 2.5, 0);
+  }
+  part(p, sph(1), blue, 0, 5.2, 0, 0, 0, 0, 2.8, 3.0, 2.4);
+  part(p, sph(1), red, 0, 7.9, 0, 0, 0, 0, 2.65, 2.15, 2.15);
+  for (const s of [-1, 1]) {
+    part(p, box(0.95, 2.5, 0.35), blue, s * 1.35, 7.5, 1.95, 0.12);
+    part(p, cyl(0.42, 0.42, 0.22), 0xffc93c, s * 1.35, 6.65, 2.32, Math.PI / 2);
+  }
+  arm(p, red, 0xffffff, -2.55, 8.6, 0.65, 3.9, 0.85);
+  arm(p, red, 0xffffff, 2.55, 8.6, -2.8, 3.9, 0.85); // fist pump
+  part(p, sph(2.45), skin, 0, 11.0, 0);
+  for (const s of [-1, 1]) {
+    part(p, box(0.55, 1.7, 1.1), brown, s * 2.28, 10.9, 0.35);
+    part(p, sph(0.72), skin, s * 2.5, 10.7, 0, 0, 0, 0, 0.45, 1, 1);
+  }
+  part(p, sph(0.88), skin, 0, 10.75, 2.3);
+  part(p, sph(1), brown, 0, 10.05, 2.05, 0, 0, 0, 1.65, 0.5, 0.75);
+  eyes(p, 11.55, 2.12, 0.82, 0.4, 0x2456c8);
+  // Cap: dome + brim + white badge.
+  part(p, sph(1), red, 0, 12.35, -0.15, 0, 0, 0, 2.62, 1.65, 2.62);
+  part(p, cyl(1.85, 1.95, 0.34, 20), red, 0, 11.95, 1.95, 0.1, 0, 0, 1.15, 1, 1);
+  part(p, cyl(0.78, 0.78, 0.2), 0xffffff, 0, 12.75, 2.42, Math.PI / 2 - 0.35);
+  part(p, box(0.62, 0.72, 0.14), red, 0, 12.78, 2.56, -0.35);
+  return { parts: p, height: 14.1 };
+}
+
+function buildUltraman(): NpcBuild {
+  const p: Parts = [];
+  const silver = 0xd7dde2, red = 0xd92b2b;
+  for (const s of [-1, 1]) {
+    part(p, cyl(0.95, 1.1, 5.2), silver, s * 1.25, 3.1, 0);
+    part(p, box(1.15, 3.4, 0.4), red, s * 1.25, 3.3, 0.92);
+    part(p, box(1.6, 0.95, 2.7), red, s * 1.25, 0.5, 0.5);
+  }
+  part(p, sph(1), silver, 0, 8.9, 0, 0, 0, 0, 2.75, 3.7, 2.05);
+  part(p, sph(1), red, 0, 9.3, 1.35, 0, 0, 0, 2.25, 2.9, 1.0);
+  part(p, sph(1), silver, 0, 10.6, 1.95, 0, 0, 0, 1.15, 1.5, 0.55);
+  part(p, sph(0.58), 0x54e0ff, 0, 10.35, 2.42);
+  part(p, tor(0.62, 0.16), 0xffc93c, 0, 10.35, 2.4);
+  // Specium pose: left arm horizontal, right arm raised.
+  arm(p, silver, silver, -2.6, 11.2, 1.5, 4.6, 0.78);
+  arm(p, silver, silver, 2.6, 11.2, -2.95, 4.6, 0.78);
+  part(p, cyl(0.92, 0.92, 1.3), red, -6.4, 11.35, 0, 0, 0, Math.PI / 2);
+  part(p, cyl(0.92, 0.92, 1.3), red, 2.85, 14.6, 0);
+  part(p, sph(1), silver, 0, 14.3, 0, 0, 0, 0, 1.95, 2.45, 2.05);
+  part(p, box(0.38, 2.0, 2.9), silver, 0, 16.35, -0.25, -0.22);
+  for (const s of [-1, 1]) {
+    part(p, cyl(0.62, 0.62, 0.4), silver, s * 1.95, 14.1, 0, 0, 0, Math.PI / 2);
+  }
+  part(p, box(0.95, 0.18, 0.2), 0x8a949c, 0, 13.05, 1.92);
+  // Glowing almond eyes as an unlit extra mesh.
+  const eyeParts: Parts = [];
+  for (const s of [-1, 1]) {
+    part(eyeParts, sph(1), 0xfff3b0, s * 0.88, 14.65, 1.72, 0, s * 0.35, s * -0.3, 0.62, 0.95, 0.4);
+  }
+  const eyeMesh = new THREE.Mesh(
+    mergeParts(eyeParts),
+    new THREE.MeshBasicMaterial({ vertexColors: true }),
+  );
+  eyeMesh.userData.noCast = true;
+  return { parts: p, height: 17.4, extra: eyeMesh };
+}
+
+function buildWukong(): NpcBuild {
+  const p: Parts = [];
+  const fur = 0x8a5a2e, skin = 0xf2b98a, yellow = 0xf2b81e, red = 0xd92b2b;
+  for (const s of [-1, 1]) {
+    part(p, cyl(0.9, 1.0, 3.6), yellow, s * 1.15, 2.3, 0);
+    part(p, box(1.45, 0.85, 2.5), 0x2b2b33, s * 1.15, 0.45, 0.45);
+  }
+  // Tiger-skin skirt + belt.
+  part(p, cyl(2.25, 3.15, 2.5, 16), 0xe8862a, 0, 5.2, 0);
+  for (let i = 0; i < 7; i++) {
+    const a = (i / 6 - 0.5) * 2.4;
+    part(p, box(0.55, 1.15, 0.22), 0x3a2a1a,
+      Math.sin(a) * 2.85, 4.9, Math.cos(a) * 2.85, 0.25, a, 0.2);
+  }
+  part(p, cyl(2.45, 2.45, 0.75, 16), 0x6b4423, 0, 6.55, 0);
+  part(p, sph(1), yellow, 0, 8.3, 0, 0, 0, 0, 2.5, 2.6, 1.95);
+  part(p, tor(1.7, 0.5), red, 0, 10.15, 0, Math.PI / 2 - 0.25);
+  arm(p, fur, skin, -2.4, 9.3, 0.6, 4.1, 0.68);
+  arm(p, fur, skin, 2.4, 9.3, -0.95, 4.1, 0.68);
+  // Golden-banded staff planted beside him.
+  part(p, cyl(0.34, 0.34, 13.5, 10), 0x7c2d1e, 5.35, 6.75, 0.6);
+  part(p, cyl(0.5, 0.5, 1.7, 10), 0xffc93c, 5.35, 12.9, 0.6);
+  part(p, cyl(0.5, 0.5, 1.7, 10), 0xffc93c, 5.35, 0.85, 0.6);
+  // Curling tail.
+  part(p, cyl(0.42, 0.5, 3.4), fur, -2.6, 3.4, -2.2, 0.7, 0, 0.65);
+  part(p, cyl(0.36, 0.42, 3.0), fur, -4.3, 5.6, -2.6, 0.25, 0, 0.25);
+  part(p, sph(0.55), skin, -4.75, 7.2, -2.75);
+  // Head: peach face, fur cap, golden circlet.
+  part(p, sph(2.15), skin, 0, 11.9, 0);
+  part(p, sph(1), fur, 0, 12.75, -0.55, 0, 0, 0, 2.2, 1.85, 2.2);
+  part(p, sph(1), skin, 0, 11.15, 1.55, 0, 0, 0, 1.35, 0.95, 1.0);
+  part(p, sph(0.4), 0xd98a5a, 0, 11.55, 2.42);
+  for (const s of [-1, 1]) {
+    part(p, sph(0.78), fur, s * 2.15, 11.9, 0, 0, 0, 0, 0.42, 1, 1);
+    part(p, sph(0.48), skin, s * 2.42, 11.9, 0, 0, 0, 0, 0.3, 1, 1);
+  }
+  part(p, tor(2.02, 0.3), 0xffc93c, 0, 12.95, 0.25, Math.PI / 2 - 0.38);
+  eyes(p, 12.25, 1.92, 0.78, 0.36, 0x8a4b12);
+  part(p, box(0.9, 0.2, 0.2), 0x8a4b3c, 0, 10.7, 2.3);
+  return { parts: p, height: 15.0 };
+}
+
+function buildBajie(): NpcBuild {
+  const p: Parts = [];
+  const robe = 0x2e4a52, skin = 0xf2b8a0, pink = 0xe89a8a;
+  for (const s of [-1, 1]) {
+    part(p, cyl(1.05, 1.2, 3.2), 0x3a3f4a, s * 1.4, 2.0, 0);
+    part(p, box(1.6, 0.8, 2.6), 0x22242c, s * 1.4, 0.42, 0.5);
+  }
+  part(p, sph(1), robe, 0, 6.1, 0, 0, 0, 0, 3.45, 3.7, 2.95);
+  part(p, sph(1), skin, 0, 7.6, 2.15, 0, 0, 0, 1.9, 2.5, 1.15);
+  part(p, tor(3.15, 0.34), 0xc9a86a, 0, 5.15, 0, Math.PI / 2, 0, 0, 1, 1, 0.86);
+  arm(p, robe, skin, -3.1, 8.6, 0.75, 4.2, 0.95);
+  arm(p, robe, skin, 3.1, 8.6, -0.85, 4.2, 0.95);
+  // Nine-tooth rake held upright.
+  part(p, cyl(0.3, 0.3, 12.5, 10), 0x6b4423, 6.1, 6.25, 0.7, 0, 0, -0.1);
+  part(p, box(3.4, 0.55, 0.4), 0x9aa3ad, 6.72, 12.65, 0.7, 0, 0, -0.1);
+  for (let i = 0; i < 9; i++) {
+    part(p, box(0.2, 1.15, 0.24), 0xc7d0d8, 5.25 + i * 0.37, 13.45, 0.7, 0, 0, -0.1);
+  }
+  // Pig head: snout, droopy ears, topknot.
+  part(p, sph(2.35), skin, 0, 11.2, 0);
+  part(p, cyl(1.0, 1.12, 1.05, 16), pink, 0, 10.75, 2.15, Math.PI / 2);
+  for (const s of [-1, 1]) {
+    part(p, sph(0.27), 0x8a4b42, s * 0.42, 10.85, 2.72, 0, 0, 0, 1, 1.25, 0.5);
+    part(p, sph(1), pink, s * 2.35, 11.7, -0.1, 0, 0, s * 0.5, 0.5, 2.0, 1.35);
+    part(p, box(0.95, 0.26, 0.24), 0x4a3428, s * 0.88, 12.35, 2.05, 0, s * 0.25, s * 0.18);
+  }
+  eyes(p, 11.85, 2.08, 0.88, 0.32);
+  part(p, sph(0.72), 0x2b2b33, 0, 13.65, -0.2);
+  part(p, cyl(1.15, 1.35, 0.7, 14), 0x3a3f4a, 0, 13.15, -0.15);
+  return { parts: p, height: 14.6 };
+}
+
+function buildNezha(): NpcBuild {
+  const p: Parts = [];
+  const skin = 0xf8cfa8, red = 0xe03428, gold = 0xffc93c;
+  for (const s of [-1, 1]) {
+    part(p, cyl(0.78, 0.9, 2.6), red, s * 1.05, 3.6, 0);
+    part(p, cyl(0.62, 0.7, 2.2), skin, s * 1.05, 1.7, 0);
+    part(p, tor(0.78, 0.2), gold, s * 1.05, 0.85, 0, Math.PI / 2);
+  }
+  part(p, sph(1), skin, 0, 6.3, 0, 0, 0, 0, 2.15, 2.5, 1.7);
+  part(p, sph(1), red, 0, 7.6, 0, 0, 0, 0, 2.3, 1.9, 1.85);
+  part(p, tor(1.55, 0.34), gold, 0, 9.15, 0, Math.PI / 2 - 0.2);
+  arm(p, skin, skin, -2.15, 8.5, 0.85, 3.8, 0.58);
+  arm(p, skin, skin, 2.15, 8.5, -1.7, 3.8, 0.58);
+  // Universe ring in the left hand.
+  part(p, tor(1.15, 0.24), gold, -4.6, 6.4, 0.4, 0.3, 0.4);
+  // Fire-tipped spear in the raised right hand.
+  part(p, cyl(0.26, 0.26, 11.5, 10), 0xb02a20, 5.6, 9.6, 0.4, 0, 0, -0.32);
+  part(p, cone(0.55, 2.0, 10), 0xd7dde2, 7.45, 15.15, 0.4, 0, 0, -0.32);
+  part(p, cone(0.62, 1.5, 10), red, 6.95, 14.15, 0.4, Math.PI, 0, -0.32);
+  // Red armillary sash flowing behind the shoulders.
+  part(p, tor(3.4, 0.52), red, 0, 8.6, -1.5, 0.5, 0, 0, 1.15, 1, 0.4);
+  part(p, box(0.95, 4.6, 0.28), red, -3.9, 6.2, -1.3, 0.15, 0, 0.42);
+  part(p, box(0.95, 4.2, 0.28), red, 3.9, 6.5, -1.3, 0.15, 0, -0.5);
+  // Head: twin buns, forehead dot.
+  part(p, sph(2.2), skin, 0, 11.3, 0);
+  part(p, sph(1), 0x22242c, 0, 12.15, -0.5, 0, 0, 0, 2.25, 1.8, 2.25);
+  for (const s of [-1, 1]) {
+    part(p, sph(0.95), 0x22242c, s * 1.85, 13.15, -0.1);
+    part(p, cone(0.42, 1.5, 8), red, s * 2.35, 13.9, -0.1, 0, 0, s * -0.7);
+  }
+  eyes(p, 11.5, 1.98, 0.8, 0.4);
+  part(p, sph(0.3), red, 0, 12.35, 2.02, 0, 0, 0, 1, 1, 0.5);
+  part(p, box(0.8, 0.2, 0.2), 0xb06a4c, 0, 10.55, 2.05);
+  // Wind-fire wheels: separate spinning group under the feet.
+  const wheelParts: Parts = [];
+  for (const s of [-1, 1]) {
+    part(wheelParts, tor(1.45, 0.42), 0xf07d18, s * 1.05, 0, 0, 0, Math.PI / 2);
+    part(wheelParts, cone(0.85, 1.9, 10), 0xffc93c, s * 1.05, 0, -1.15, -Math.PI / 2 - 0.5);
+    part(wheelParts, sph(0.5), gold, s * 1.05, 0, 0);
+  }
+  const wheels = new THREE.Mesh(
+    mergeParts(wheelParts),
+    new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }),
+  );
+  wheels.position.y = -0.1;
+  return { parts: p, height: 14.2, extra: wheels, hover: 2.6 };
+}
+
+function buildPikachu(): NpcBuild {
+  const p: Parts = [];
+  const yellow = 0xf7cf2e, brown = 0x8a5a2e;
+  for (const s of [-1, 1]) {
+    part(p, sph(1), yellow, s * 1.7, 0.55, 1.5, 0, 0, 0, 1.15, 0.55, 2.1);
+    arm(p, yellow, yellow, s * 2.85, 6.4, s * 0.95, 3.0, 0.62);
+  }
+  part(p, sph(1), yellow, 0, 4.6, 0, 0, 0, 0, 3.15, 3.6, 2.8);
+  part(p, sph(3.0), yellow, 0, 8.9, 0);
+  for (const s of [-1, 1]) {
+    // Long ears with black tips.
+    part(p, cone(0.95, 4.6, 10), yellow, s * 3.1, 12.6, -0.2, 0, 0, s * -0.62, 1, 1, 0.55);
+    part(p, cone(0.52, 2.0, 10), 0x22242c, s * 4.35, 14.15, -0.2, 0, 0, s * -0.62, 1, 1, 0.55);
+    part(p, sph(0.95), 0xe03428, s * 2.72, 8.15, 1.85, 0, s * 0.55, 0, 0.55, 1, 1);
+    part(p, box(0.3, 2.2, 1.5), brown, s * 3.05, 5.4, -0.6, 0, 0, s * 0.25);
+  }
+  eyes(p, 9.55, 2.72, 1.05, 0.46);
+  part(p, sph(0.2), 0x8a4b3c, 0, 8.85, 2.98);
+  part(p, tor(0.55, 0.13, Math.PI), 0x8a4b3c, 0, 8.45, 2.88, 0.25, 0, Math.PI);
+  // Lightning tail zigzagging up behind.
+  part(p, box(1.5, 0.65, 0.5), brown, 2.9, 2.6, -2.4, 0, -0.5, 0.5);
+  part(p, box(2.6, 1.15, 0.55), yellow, 4.3, 4.3, -2.7, 0, -0.4, 0.85);
+  part(p, box(3.4, 1.5, 0.6), yellow, 5.1, 7.0, -2.8, 0, -0.35, -0.35);
+  return { parts: p, height: 15.2 };
+}
+
+function buildDoraemon(): NpcBuild {
+  const p: Parts = [];
+  const blue = 0x2a9fd8, white = 0xf7f4ec, red = 0xe03428;
+  for (const s of [-1, 1]) {
+    part(p, sph(1), white, s * 1.55, 0.6, 1.0, 0, 0, 0, 1.35, 0.62, 2.15);
+  }
+  part(p, sph(1), blue, 0, 5.0, 0, 0, 0, 0, 3.1, 3.4, 2.75);
+  part(p, sph(1), white, 0, 4.8, 1.55, 0, 0, 0, 2.25, 2.6, 1.5);
+  part(p, cyl(1.35, 1.35, 0.3, 20), white, 0, 4.15, 2.95, Math.PI / 2, 0, 0, 1, 0.78, 1);
+  part(p, tor(1.35, 0.13, Math.PI), 0xb9c4cc, 0, 4.15, 3.05, 0, 0, Math.PI, 1, 0.78, 1);
+  arm(p, blue, white, -2.95, 7.2, 0.8, 3.6, 0.78);
+  arm(p, blue, white, 2.95, 7.2, -2.7, 3.6, 0.78); // waving
+  part(p, tor(2.35, 0.42), red, 0, 8.35, 0.35, Math.PI / 2 - 0.3);
+  part(p, sph(0.72), 0xffc93c, 0, 7.55, 2.75);
+  part(p, box(1.0, 0.18, 0.2), 0xb8860b, 0, 7.72, 3.32);
+  // Big round head, white face.
+  part(p, sph(3.15), blue, 0, 11.3, 0);
+  part(p, sph(1), white, 0, 10.95, 1.65, 0, 0, 0, 2.65, 2.35, 1.55);
+  for (const s of [-1, 1]) {
+    part(p, sph(1), white, s * 0.62, 12.55, 2.72, 0, 0, 0, 0.58, 0.92, 0.5);
+    part(p, sph(0.3), 0x1c2430, s * 0.5, 12.45, 3.12, 0, 0, 0, 1, 1.3, 0.6);
+    for (let i = 0; i < 3; i++) {
+      part(p, cyl(0.055, 0.055, 2.3, 6), 0x3a3f4a,
+        s * 2.35, 11.35 - i * 0.55, 2.55, 0, 0, Math.PI / 2 + s * (i - 1) * 0.16);
+    }
+  }
+  part(p, sph(0.62), red, 0, 11.75, 3.18);
+  part(p, tor(1.35, 0.13, Math.PI), 0x3a3f4a, 0, 10.55, 3.02, 0.15, 0, Math.PI);
+  return { parts: p, height: 14.6 };
+}
+
+const NPC_CAST: Array<{ name: string; build: () => NpcBuild }> = [
+  { name: "火影忍者", build: buildNaruto },
+  { name: "马里奥", build: buildMario },
+  { name: "孙悟空", build: buildWukong },
+  { name: "奥特曼", build: buildUltraman },
+  { name: "兔八哥", build: buildBugs },
+  { name: "哪吒", build: buildNezha },
+  { name: "猪八戒", build: buildBajie },
+  { name: "皮卡丘", build: buildPikachu },
+  { name: "哆啦A梦", build: buildDoraemon },
+];
+
+function npcNamePlate(name: string): THREE.Sprite {
+  const canvas = document.createElement("canvas");
+  canvas.width = 320;
+  canvas.height = 84;
+  const g = canvas.getContext("2d")!;
+  g.fillStyle = "rgba(10,18,28,0.62)";
+  g.beginPath();
+  g.roundRect(6, 10, 308, 64, 32);
+  g.fill();
+  g.strokeStyle = "rgba(255,255,255,0.55)";
+  g.lineWidth = 3;
+  g.stroke();
+  g.fillStyle = "#fff8e8";
+  g.font = "700 40px 'PingFang SC','Microsoft YaHei',sans-serif";
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillText(name, 160, 44);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(
+    new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }),
+  );
+  sprite.scale.set(8.6, 2.25, 1);
+  sprite.userData.noCast = true;
+  return sprite;
+}
+
+/** Place the cast along both sides of the road, alternating sides,
+    facing oncoming traffic. Returns animators for world.update. */
+function placeNpcs(root: THREE.Object3D, rng: () => number, map: MapId): NpcAnimator[] {
+  const animators: NpcAnimator[] = [];
+  const spacing = 58;
+  const count = Math.floor(track.length / spacing);
+  const shadowMat = new THREE.MeshBasicMaterial({
+    map: blobShadowTexture(),
+    transparent: true,
+    opacity: 0.5,
+    depthWrite: false,
+  });
+  for (let i = 0; i < count; i++) {
+    const s = 70 + i * spacing;
+    const sm = track.at(s);
+    let side = i % 2 === 0 ? 1 : -1;
+    let px = 0, pz = 0, placed = false;
+    // Prefer the alternating side; if another leg of the circuit passes
+    // too close (hairpin infield), try the other side, then skip.
+    for (const trySide of [side, -side]) {
+      const off = ROAD_HALF_WIDTH + 10.5;
+      px = sm.x + sm.nx * off * trySide;
+      pz = sm.z + sm.nz * off * trySide;
+      if (track.coarseDist(px, pz) > ROAD_HALF_WIDTH + 7.5) {
+        side = trySide;
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) continue;
+    const cast = NPC_CAST[i % NPC_CAST.length]!;
+    const built = cast.build();
+    const group = new THREE.Group();
+    const body = new THREE.Mesh(
+      mergeParts(built.parts),
+      new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }),
+    );
+    group.add(body);
+    if (built.extra) group.add(built.extra);
+    const scale = 0.94 + rng() * 0.2;
+    group.scale.setScalar(scale);
+    const baseY = groundHeightAt(s, (ROAD_HALF_WIDTH + 10.5) * side, map);
+    group.position.set(px, baseY, pz);
+    // Face the road a little upstream so approaching drivers see the face.
+    const look = track.at(s - 18);
+    group.rotation.y = Math.atan2(look.x - px, look.z - pz);
+    const plate = npcNamePlate(cast.name);
+    plate.position.y = built.height + 2.3;
+    group.add(plate);
+    const shadow = new THREE.Mesh(new THREE.PlaneGeometry(10.5, 10.5).rotateX(-Math.PI / 2), shadowMat);
+    shadow.position.set(px, baseY + 0.05, pz);
+    shadow.renderOrder = 1;
+    shadow.userData.noCast = true;
+    root.add(shadow);
+    root.add(group);
+    animators.push({
+      group,
+      baseY,
+      phase: rng() * Math.PI * 2,
+      hover: built.hover ?? 0,
+      bobAmp: built.hover ? 0.55 : 0.3,
+      spin: built.extra && built.hover ? built.extra : null,
+    });
+  }
+  return animators;
 }
 
 // ---- canvas textures -----------------------------------------------------------
@@ -1008,6 +1510,7 @@ interface ShapeParams {
   rearGlass: number;
   roofRails: boolean;
   offroad?: boolean;
+  pickup?: boolean;
   wheelR: number;
   wheelbase: number;
   nameY: number;
@@ -1035,6 +1538,9 @@ const SHAPES: Record<CarId, ShapeParams> = {
   // BYD 海鸥: short two-box hatchback, tall for its length.
   seagull: { length: 3.1, width: 1.66, clearance: 0.2, bodyTop: 0.9, hoodY: 0.84, noseDrop: 0.18, cabinFront: 0.7, cabinRear: -1.18, roofY: 1.46, rearGlass: 0.22, roofRails: false, wheelR: 0.39, wheelbase: 2.0, nameY: 2.3 },
   // 仰望U9: low, wide electric supercar — the only car with a rear wing.
+  // 方程豹鲨鱼 SHARK: boxy double-cab pickup, open cargo bed behind
+  // the cab, high clearance and big tires like the Leopard 5.
+  shark: { length: 4.45, width: 2.0, clearance: 0.34, bodyTop: 1.12, hoodY: 1.08, noseDrop: 0.05, cabinFront: 0.85, cabinRear: -0.55, roofY: 1.78, rearGlass: 0.14, roofRails: true, pickup: true, wheelR: 0.52, wheelbase: 2.9, nameY: 2.65 },
   yangwangu9: { length: 4.2, width: 2.02, clearance: 0.16, bodyTop: 0.82, hoodY: 0.78, noseDrop: 0.28, cabinFront: 0.72, cabinRear: -1.05, roofY: 1.26, rearGlass: 0.72, roofRails: false, wheelR: 0.45, wheelbase: 2.78, nameY: 2.2 },
 };
 
@@ -1132,15 +1638,17 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
   const tail = -s.length / 2;
   const nose = s.length / 2;
   const isOffroad = !!s.offroad;
+  const isPickup = !!s.pickup;
+  const isChunky = isOffroad || isPickup;
   const isSimon = carId === "simon";
-  const isSuv = isOffroad || carId === "songplus" || carId === "yuanplus";
+  const isSuv = isChunky || carId === "songplus" || carId === "yuanplus";
   const isSeagull = carId === "seagull";
 
   // Body: spline-curved side profile (rounded tail, flowing deck and
   // hood arc, rolled nose) extruded across the width with a generous
   // bevel, flank-tapered and smooth-shaded — a streamlined shell, not
   // a faceted slab. The off-roader keeps tighter corner radii.
-  const bevel = isOffroad ? 0.045 : 0.1;
+  const bevel = isChunky ? 0.045 : 0.1;
   const bodyTopCurve = splineProfile(
     [
       [tail + 0.06, s.clearance + 0.18],
@@ -1156,7 +1664,7 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
       [nose - 0.02, s.hoodY - s.noseDrop - 0.1],
       [nose - 0.01, s.clearance + 0.3],
     ],
-    isOffroad ? 26 : 44,
+    isChunky ? 26 : 44,
   );
   const bodyMain = smoothGeo(
     taperFlanks(
@@ -1172,9 +1680,9 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
       ),
       s.clearance,
       s.bodyTop,
-      isOffroad ? 0.03 : 0.15,
+      isChunky ? 0.03 : 0.15,
       s.length,
-      isOffroad ? 0.02 : 0.12,
+      isChunky ? 0.02 : 0.12,
     ),
   );
   const bodyParts: THREE.BufferGeometry[] = [bodyMain];
@@ -1200,7 +1708,7 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
         [roofFront + 0.09, s.roofY - 0.055],
       ],
       s.width - 0.52,
-      isOffroad ? 0.04 : 0.07,
+      isChunky ? 0.04 : 0.07,
     ),
   );
   bodyParts.push(roof);
@@ -1232,6 +1740,32 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
     fin.translate(roofRear + 0.22, s.roofY + 0.14, 0);
     bodyParts.push(fin);
   }
+  if (isPickup) {
+    // Cargo bed walls in body color: side rails + tailgate top rail
+    // framing the dark bed floor added in the trim kit below.
+    const bedFront = s.cabinRear - 0.12;
+    const bedLen = bedFront - tail;
+    for (const side of [-1, 1]) {
+      const wall = new THREE.BoxGeometry(bedLen, 0.3, 0.14);
+      wall.translate(tail + bedLen / 2, s.bodyTop + 0.1, side * (s.width / 2 - 0.1));
+      bodyParts.push(wall);
+      // Body-color mirror caps (the photo truck wears orange mirrors).
+      const cap = new THREE.SphereGeometry(1, 14, 10);
+      cap.scale(0.16, 0.11, 0.12);
+      cap.translate(s.cabinFront - 0.2, s.bodyTop + 0.22, side * (s.width / 2 + 0.12));
+      bodyParts.push(cap);
+      // Body-color I-bars inside the grille ends.
+      const ibar = new THREE.BoxGeometry(0.1, 0.34, 0.16);
+      ibar.translate(nose - 0.02, s.hoodY - 0.42, side * s.width * 0.31);
+      bodyParts.push(ibar);
+    }
+    const gate = new THREE.BoxGeometry(0.14, 0.3, s.width - 0.2);
+    gate.translate(tail + 0.07, s.bodyTop + 0.1, 0);
+    bodyParts.push(gate);
+    const bedHead = new THREE.BoxGeometry(0.14, 0.3, s.width - 0.2);
+    bedHead.translate(bedFront, s.bodyTop + 0.1, 0);
+    bodyParts.push(bedHead);
+  }
   const body = mergeParts(bodyParts);
 
   // Glass cabin: spline arc from rear glass over the roof to the
@@ -1254,15 +1788,15 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
               [s.cabinFront - 0.08, s.bodyTop + 0.1],
               [s.cabinFront + 0.01, s.bodyTop - 0.03],
             ],
-            isOffroad ? 24 : 40,
+            isChunky ? 24 : 40,
           ),
         ],
         s.width - 0.44,
-        isOffroad ? 0.04 : 0.085,
+        isChunky ? 0.04 : 0.085,
       ),
       s.bodyTop,
       s.roofY,
-      isOffroad ? 0.1 : 0.32,
+      isChunky ? 0.1 : 0.32,
       s.length,
       0.05,
     ),
@@ -1332,7 +1866,7 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
     // Wheel arch trim: a dark ring just outside the tire face framing
     // the whole wheel disc.
     for (const wx of [s.wheelbase / 2, -s.wheelbase / 2]) {
-      const arch = new THREE.TorusGeometry(s.wheelR + 0.08, isOffroad ? 0.1 : 0.055, 10, 24, Math.PI);
+      const arch = new THREE.TorusGeometry(s.wheelR + 0.08, isChunky ? 0.1 : 0.055, 10, 24, Math.PI);
       arch.translate(wx, s.wheelR, side * (s.width / 2 + 0.02));
       trimParts.push(paintGeo(arch, dark));
     }
@@ -1512,21 +2046,79 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
       addTrim(0.06, 0.06, 0.34, tail - 0.08, 0.62 + i * 0.26, -0.48, 0x3a4046);
     }
   }
+  if (isPickup) {
+    // 方程豹鲨鱼 SHARK signature kit (from the user's photo): full-width
+    // light bar over a wide black grille with the silver triple-diamond
+    // badge, square stacked headlights, black lower bumper with a wide
+    // silver skid plate, open cargo bed with roll bar, side steps.
+    // Wide black grille panel + horizontal slats.
+    addTrim(0.1, 0.42, s.width * 0.72, nose - 0.05, s.hoodY - 0.42, 0, 0x14181d);
+    for (let i = 0; i < 3; i++) {
+      addTrim(0.04, 0.045, s.width * 0.66, nose + 0.005, s.hoodY - 0.56 + i * 0.14, 0, 0x2c333a);
+    }
+    // Silver triple-diamond badge, centre of the grille.
+    for (const dz of [-0.34, 0, 0.34]) {
+      const diamond = new THREE.BoxGeometry(0.07, 0.3, 0.3);
+      diamond.applyMatrix4(
+        new THREE.Matrix4().makeRotationX(Math.PI / 4).setPosition(nose + 0.02, s.hoodY - 0.42, dz),
+      );
+      trimParts.push(paintGeo(diamond, chrome));
+    }
+    for (const side of [-1, 1]) {
+      // Square stacked headlight cluster wrapping the corner.
+      addTrim(0.14, 0.44, 0.4, nose - 0.1, s.hoodY - 0.34, side * s.width * 0.42, 0xd7dde2);
+      addTrim(0.08, 0.3, 0.28, nose - 0.04, s.hoodY - 0.34, side * s.width * 0.42, 0x39424c);
+      addTrim(0.06, 0.12, 0.2, nose + 0.005, s.hoodY - 0.27, side * s.width * 0.42, 0xeaf7ff);
+      addTrim(0.06, 0.1, 0.2, nose + 0.005, s.hoodY - 0.45, side * s.width * 0.42, 0xfff3b0);
+      // Vertical tail lamps on the bed corners.
+      addTrim(0.1, 0.42, 0.24, tail + 0.03, s.bodyTop - 0.18, side * s.width * 0.42, 0xd81f26);
+      // Side step between the tires only (same rule as the Leopard 5).
+      addTrim(s.wheelbase - s.wheelR * 2 - 0.3, 0.09, 0.26, 0, s.clearance - 0.04, side * (s.width / 2 + 0.09), dark);
+      for (const bx of [0.55, -0.55]) {
+        addTrim(0.12, 0.16, 0.18, bx, s.clearance + 0.05, side * (s.width / 2 + 0.02), dark);
+      }
+    }
+    // Black lower bumper band + wide silver skid plate + black plate.
+    addTrim(0.26, 0.34, s.width * 0.98, nose - 0.12, s.clearance + 0.18, 0, 0x1a1e24);
+    addTrim(0.3, 0.16, s.width * 0.8, nose - 0.1, s.clearance - 0.06, 0, 0xc9d2da);
+    addTrim(0.06, 0.24, 0.62, nose + 0.02, s.clearance + 0.16, 0, 0x0e1116);
+    addTrim(0.24, 0.3, s.width * 0.96, tail + 0.08, s.clearance + 0.16, 0, 0x1a1e24);
+    // Open cargo bed: dark ribbed floor inside the body-color walls.
+    const bedFront = s.cabinRear - 0.12;
+    const bedLen = bedFront - tail;
+    addTrim(bedLen - 0.24, 0.08, s.width - 0.42, tail + bedLen / 2, s.bodyTop + 0.02, 0, 0x23282e);
+    for (let i = 0; i < 5; i++) {
+      addTrim(0.09, 0.05, s.width - 0.5, tail + 0.35 + i * (bedLen - 0.7) / 4, s.bodyTop + 0.08, 0, 0x31383f);
+    }
+    // Roll bar （龙门架） behind the cab.
+    for (const side of [-1, 1]) {
+      const post = new THREE.CylinderGeometry(0.06, 0.06, 0.85, 8);
+      post.applyMatrix4(
+        new THREE.Matrix4().makeRotationZ(0.18).setPosition(bedFront - 0.05, s.bodyTop + 0.5, side * (s.width / 2 - 0.22)),
+      );
+      trimParts.push(paintGeo(post, dark));
+    }
+    const rollTop = new THREE.CylinderGeometry(0.06, 0.06, s.width - 0.4, 8).rotateX(Math.PI / 2);
+    rollTop.translate(bedFront - 0.13, s.bodyTop + 0.92, 0);
+    trimParts.push(paintGeo(rollTop, dark));
+    // Tailgate handle strip.
+    addTrim(0.06, 0.09, 0.7, tail - 0.02, s.bodyTop - 0.12, 0, chrome);
+  }
   const trim = mergeParts(trimParts);
 
   // Spinning wheel pair: tire, sidewall ring, brake disc, rim, cap.
   // Nothing else belongs in here — suspension linkage lives in the
   // static pair below so it can never rotate with the wheel.
   const wheelParts: THREE.BufferGeometry[] = [];
-  const tireWidth = isOffroad || isSimon ? 0.44 : 0.34;
+  const tireWidth = isChunky || isSimon ? 0.44 : 0.34;
   for (const side of [-1, 1]) {
     // Tire outer face sits proud of the body flank so the whole wheel
     // disc is visible, never buried behind the shell.
     const z = side * (s.width / 2 - 0.12);
-    const tire = new THREE.CylinderGeometry(s.wheelR, s.wheelR, tireWidth, isOffroad ? 18 : 20).rotateX(Math.PI / 2);
+    const tire = new THREE.CylinderGeometry(s.wheelR, s.wheelR, tireWidth, isChunky ? 18 : 20).rotateX(Math.PI / 2);
     tire.translate(0, 0, z);
     wheelParts.push(paintGeo(tire, 0x1e1e24));
-    if (isOffroad || isSimon) {
+    if (isChunky || isSimon) {
       // Chunky all-terrain tread blocks around the circumference.
       for (let i = 0; i < 14; i++) {
         const tread = new THREE.BoxGeometry(0.17, 0.09, tireWidth + 0.04);
@@ -1557,6 +2149,7 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
       fangchengbao: { count: 6, twin: false, width: 0.24 },
       simon: { count: 5, twin: true, width: 0.17 },
       yangwangu9: { count: 5, twin: false, width: 0.2 },
+      shark: { count: 6, twin: false, width: 0.26 },
     };
     const specW = spokeSpec[carId] ?? spokeSpec.simon!;
     if (specW.aero) {
@@ -1630,9 +2223,9 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
 // ---- Rim face patterns -------------------------------------------------------
 // Every car wears its own procedurally drawn rim face: a canvas texture on
 // a disc just outside the spokes, parented into the spin node so the
-// pattern rotates with the wheel and stays readable at speed. Nine cars,
-// nine faces: sharingan tomoe, rinnegan rings, pentagram, swirl vortex,
-// honeycomb, blade spokes, snowflake, taiji, gear.
+// pattern rotates with the wheel and stays readable at speed. Ten cars,
+// ten faces: sharingan tomoe, rinnegan rings, pentagram, swirl vortex,
+// honeycomb, blade spokes, snowflake, taiji, gear, shark teeth.
 
 type WheelPattern =
   | "pentagram"
@@ -1643,7 +2236,8 @@ type WheelPattern =
   | "honeycomb"
   | "blade"
   | "snowflake"
-  | "sharingan";
+  | "sharingan"
+  | "sharkfin";
 
 const WHEEL_PATTERN: Record<CarId, WheelPattern> = {
   simon: "pentagram",
@@ -1655,6 +2249,7 @@ const WHEEL_PATTERN: Record<CarId, WheelPattern> = {
   yuanplus: "blade",
   seagull: "snowflake",
   yangwangu9: "sharingan",
+  shark: "sharkfin",
 };
 
 function drawWheelPattern(g: CanvasRenderingContext2D, pattern: WheelPattern): void {
@@ -1853,6 +2448,32 @@ function drawWheelPattern(g: CanvasRenderingContext2D, pattern: WheelPattern): v
       disc(C, C - 52, 13, "#f4f1e8");
       disc(C, C + 52, 13, "#20242a");
       ring(104, 5, "#20242a");
+      break;
+    }
+    case "sharkfin": {
+      // 鲨齿: deep-sea disc, white teeth ring pointing in, silver
+      // shark fin sweeping across the hub.
+      disc(C, C, 116, radial("#1e5a7a", "#0b2c42"));
+      spoke(18, () => {
+        g.fillStyle = "#f4f8fa";
+        g.beginPath();
+        g.moveTo(-13, -116);
+        g.lineTo(13, -116);
+        g.lineTo(0, -82);
+        g.closePath();
+        g.fill();
+      });
+      ring(80, 6, "#9fd4e8");
+      // Fin: curved triangle rising from the lower hub.
+      g.fillStyle = "#d7dee6";
+      g.beginPath();
+      g.moveTo(C - 52, C + 44);
+      g.quadraticCurveTo(C - 6, C - 66, C + 40, C - 58);
+      g.quadraticCurveTo(C + 14, C - 6, C + 30, C + 44);
+      g.closePath();
+      g.fill();
+      g.fillStyle = "#f04a24";
+      disc(C, C + 44, 15, "#f04a24");
       break;
     }
     case "gear": {

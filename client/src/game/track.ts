@@ -13,14 +13,15 @@ import * as THREE from "three";
 export const ROAD_HALF_WIDTH = 7;
 export const TOTAL_LAPS = 3;
 
-/** The three lobby-selectable maps, each with its own circuit shape:
+/** The three lobby-selectable maps, each with its own circuit shape.
+    All three roughly doubled in size (lap ~930-1040m) with more bends:
     - classic: kidney/gourd loop with a pinched waist, flat, no
-      obstacles. Tightest radius ~10m, like the original circuit.
-    - obstacle: S-bends and a proper hairpin (tightest ~7m) plus
+      obstacles. Tightest radius ~16m.
+    - obstacle: S-bends and a proper hairpin (tightest ~13m) plus
       knockable barriers/cones/tire stacks (see props.ts) and ramps.
-    - mountain: winding switchback bends (tightest ~9m) on an
-      embankment; slope accelerates/brakes the car, AI adapts its
-      pace to the grade. */
+    - mountain: near-continuous switchbacks (tightest ~10m, longest
+      near-straight ~23m) on a rolling embankment; slope
+      accelerates/brakes the car, AI adapts its pace to the grade. */
 export type MapId = "classic" | "obstacle" | "mountain";
 
 export const MAP_IDS: MapId[] = ["classic", "obstacle", "mountain"];
@@ -41,12 +42,16 @@ export function elevationAt(s: number, map: MapId, length = track.length): numbe
   if (map !== "mountain") return 0;
   const L = length;
   const w = ((s % L) + L) % L;
-  const env = smoothstep(35, 115, w) * (1 - smoothstep(L - 205, L - 125, w));
+  const env = smoothstep(35, 130, w) * (1 - smoothstep(L - 230, L - 130, w));
   if (env <= 0) return 0;
+  // Three stacked wave frequencies: long climbs, medium rollers and a
+  // short ripple, so the road is almost always rising or falling.
+  // Peak ~18m, worst-case grade ~0.3.
   const hills =
-    7 +
-    4.4 * Math.sin((w / L) * Math.PI * 4 + 0.6) +
-    2.7 * Math.sin((w / L) * Math.PI * 6 + 2.1);
+    8 +
+    5.2 * Math.sin((w / L) * Math.PI * 6 + 0.6) +
+    3.4 * Math.sin((w / L) * Math.PI * 10 + 2.1) +
+    1.7 * Math.sin((w / L) * Math.PI * 18 + 4.0);
   return env * Math.max(0.2, hills);
 }
 
@@ -120,31 +125,36 @@ export const AI_DRIVERS = [
 ];
 
 // Control points (x, z) per map, counter-clockwise seen from above.
-// Start/finish sits on the southern straight near (0, -64) on all
-// three; shapes diverge from the east rise onwards. Radii were
-// checked numerically: grid zone >= ~16m everywhere, tightest bend
-// classic ~10m / obstacle hairpin ~7m / mountain switchback ~9m, no
-// self-crossings, parallel legs >= 29m apart (road is 14m wide).
+// Start/finish sits on the southern straight near (0, -118) on all
+// three; shapes diverge from the east rise onwards. Checked
+// numerically: lap classic ~926m / obstacle ~1036m / mountain ~927m,
+// grid zone radius >= ~17m, tightest bend classic ~16m / obstacle
+// hairpin ~13m / mountain switchback ~10m, no self-crossings,
+// parallel legs >= 37m apart (road is 14m wide).
 const MAP_CONTROL_POINTS: Record<MapId, Array<[number, number]>> = {
   // Kidney/gourd: pinched waist on the east, indented west flank.
   classic: [
-    [0, -64], [40, -60], [64, -42], [72, -14], [64, 12], [46, 26],
-    [36, 44], [40, 64], [22, 82], [-8, 88], [-36, 80], [-54, 60],
-    [-58, 34], [-52, 12], [-60, -14], [-60, -40], [-34, -58],
+    [0, -118], [52, -114], [96, -104], [124, -78], [132, -40], [114, -8],
+    [84, 2], [70, 28], [88, 56], [106, 92], [78, 128], [36, 148],
+    [-4, 136], [-28, 154], [-68, 144], [-98, 114], [-86, 74], [-106, 42],
+    [-94, 4], [-114, -32], [-102, -74], [-68, -104], [-34, -116],
   ],
   // S-bends + hairpin: east leg climbs, folds back south on the inner
-  // leg, then S-curves across the north.
+  // leg, then S-curves across the north and wiggles down the west.
   obstacle: [
-    [0, -64], [42, -60], [66, -44], [76, -16], [76, 10], [66, 26],
-    [52, 28], [43, 17], [35, 6], [24, 5], [17, 17], [13, 32],
-    [-6, 44], [-28, 42], [-50, 50], [-62, 30], [-64, 4], [-60, -20],
-    [-58, -42], [-38, -58],
+    [0, -118], [56, -114], [102, -100], [130, -70], [136, -28], [126, 14],
+    [102, 34], [80, 26], [64, 4], [46, -2], [34, 18], [44, 48],
+    [66, 66], [92, 72], [108, 96], [92, 124], [56, 140], [14, 132],
+    [-24, 146], [-64, 136], [-96, 112], [-84, 76], [-104, 42], [-92, 4],
+    [-110, -36], [-100, -78], [-66, -106], [-32, -116],
   ],
-  // Winding switchbacks up the east side, elevation retained.
+  // Near-continuous switchbacks on both flanks, hardly a straight.
   mountain: [
-    [0, -64], [40, -60], [64, -44], [70, -18], [64, 0], [68, 22],
-    [56, 38], [60, 58], [38, 78], [8, 86], [-24, 82], [-48, 64],
-    [-54, 38], [-50, 14], [-58, -10], [-60, -38], [-34, -58],
+    [0, -118], [44, -112], [76, -117], [104, -100], [116, -74], [100, -50],
+    [124, -30], [108, -2], [128, 28], [104, 52], [120, 82], [92, 112],
+    [52, 104], [24, 128], [-14, 116], [-42, 138], [-80, 124], [-66, 90],
+    [-94, 62], [-76, 30], [-98, -2], [-84, -36], [-98, -64], [-72, -100],
+    [-38, -115],
   ],
 };
 
@@ -343,23 +353,29 @@ export const track = new Track();
 export const OBSTACLES: Obstacle[] = (() => {
   const L = BAKED_TRACKS.obstacle.length;
   const spec: Array<[number, number, Obstacle["kind"]]> = [
-    [0.09, -3.4, "barrier"],
-    [0.14, 3.2, "cone"],
-    [0.19, 0.4, "tire"],
-    [0.24, -2.8, "ramp"],
-    [0.3, 3.6, "barrier"],
-    [0.36, -3.8, "cone"],
-    [0.41, 1.8, "barrier"],
-    [0.47, -1.6, "tire"],
-    [0.52, 3.0, "ramp"],
-    [0.58, -3.4, "barrier"],
-    [0.63, 3.8, "cone"],
-    [0.68, -0.6, "barrier"],
-    [0.74, 2.6, "tire"],
-    [0.79, -3.0, "ramp"],
-    [0.85, 3.4, "barrier"],
-    [0.9, -3.6, "cone"],
-    [0.94, 1.2, "tire"],
+    [0.07, -3.4, "barrier"],
+    [0.11, 3.2, "cone"],
+    [0.15, 0.4, "tire"],
+    [0.19, -2.8, "ramp"],
+    [0.23, 3.6, "barrier"],
+    [0.27, -3.8, "cone"],
+    [0.31, 1.8, "barrier"],
+    [0.35, -1.6, "tire"],
+    [0.39, 3.0, "ramp"],
+    [0.43, -3.4, "barrier"],
+    [0.47, 3.8, "cone"],
+    [0.51, -0.6, "barrier"],
+    [0.55, 2.6, "tire"],
+    [0.59, -3.0, "ramp"],
+    [0.63, 3.4, "barrier"],
+    [0.67, -3.6, "cone"],
+    [0.71, 1.2, "tire"],
+    [0.75, -2.4, "barrier"],
+    [0.79, 3.4, "ramp"],
+    [0.83, -3.8, "cone"],
+    [0.87, 2.2, "barrier"],
+    [0.91, -1.4, "tire"],
+    [0.95, 3.2, "cone"],
   ];
   return spec.map(([frac, lateral, kind]) => ({
     frac,
