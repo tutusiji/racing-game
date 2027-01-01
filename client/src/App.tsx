@@ -142,6 +142,29 @@ function save(key: string, value: string): void {
   }
 }
 
+/** First-visit car: a player with no saved pick gets a random car and
+    color from the full garage, so a room of newcomers isn't all Simon
+    buggies. The identity effect persists the pick on mount, so later
+    visits keep it; players with a saved car keep theirs untouched.
+    Computed once so the carId and color state initializers agree. */
+let initialPick: { carId: CarId; color: string } | null = null;
+function initialCarPick(): { carId: CarId; color: string } {
+  if (initialPick) return initialPick;
+  const saved = loadSaved("race-car");
+  if (saved) {
+    const id = resolveCarId(saved);
+    initialPick = {
+      carId: id,
+      color: loadSaved(`race-color-${id}`) ?? carById(id).colors[0]!.hex,
+    };
+  } else {
+    const spec = CARS[Math.floor(Math.random() * CARS.length)]!;
+    const paint = spec.colors[Math.floor(Math.random() * spec.colors.length)]!;
+    initialPick = { carId: spec.id, color: paint.hex };
+  }
+  return initialPick;
+}
+
 /** The account display name used to seed the nickname as 山本イツキ;
     the player goes by 兔哥， so any 山本-related default (account name
     or a previously saved copy of it) is mapped to 兔哥. */
@@ -414,12 +437,8 @@ export function App() {
     return saved && saved !== "public" ? saved : "";
   });
   const [roomCode, setRoomCode] = useState(() => loadSaved("race-room") ?? "public");
-  const [carId, setCarId] = useState<CarId>(() => resolveCarId(loadSaved("race-car")));
-  const [color, setColor] = useState(
-    () =>
-      loadSaved(`race-color-${resolveCarId(loadSaved("race-car"))}`) ??
-      carById(loadSaved("race-car")).colors[0]!.hex,
-  );
+  const [carId, setCarId] = useState<CarId>(() => initialCarPick().carId);
+  const [color, setColor] = useState(() => initialCarPick().color);
   // Screen + independent panels: home (main interface, not in a room),
   // lobby (in a room, waiting), race. The garage （选车/换车） and room
   // （开房间/加入房间） panels open and close independently of each
