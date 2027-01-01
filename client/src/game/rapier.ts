@@ -14,7 +14,7 @@
 // Bundle note: @dimforge/rapier3d-compat embeds the WASM as base64,
 // adding roughly 4.2MB raw (~1.5MB gzipped) to the client bundle.
 
-import { OBSTACLES, ROAD_HALF_WIDTH, elevationAt, track, type MapId } from "./track";
+import { OBSTACLES, ROAD_HALF_WIDTH, groundHeightAt, track, type MapId } from "./track";
 import type { Prop, PropField, PropKind } from "./props";
 
 type RapierModule = typeof import("@dimforge/rapier3d-compat");
@@ -171,29 +171,45 @@ export class RapierPhysics {
     this.groundBodies.push(grass);
 
     const samples = track.samples;
-    const step = 3; // ~3m between ribbon rows
-    const rows: number[] = [];
-    for (let i = 0; i < samples.length; i += step) rows.push(i);
-    const half = ROAD_HALF_WIDTH + 2.8;
-    const verts = new Float32Array(rows.length * 2 * 3);
+    // One row per track sample (~1m), matching the visual ribbon so
+    // tight switchbacks and steep grades line up with what is drawn.
+    const rows = samples.map((_, i) => i);
+    // Cross-section stations matching groundHeightAt exactly: full
+    // road height across the embankment top (|lateral| <= half+1),
+    // then a linear blend down to the grass at |lateral| = half+8.
+    // A single two-vertex strip at the blended edge height would put
+    // the whole road surface below the visual ribbon on the mountain
+    // map (the car sank into the road by ~26% of the elevation).
+    const stations = [
+      -(ROAD_HALF_WIDTH + 8),
+      -(ROAD_HALF_WIDTH + 1),
+      ROAD_HALF_WIDTH + 1,
+      ROAD_HALF_WIDTH + 8,
+    ];
+    const perRow = stations.length;
+    const verts = new Float32Array(rows.length * perRow * 3);
     rows.forEach((si, r) => {
       const sm = samples[si]!;
-      const elev = elevationAt(sm.s, map);
-      // Edge height blends to the grass like groundHeightAt does.
-      const edgeElev = elev * Math.max(0, 1 - (half - ROAD_HALF_WIDTH - 1) / 7);
-      verts.set(
-        [
-          sm.x - sm.nx * half, edgeElev + 0.01, sm.z - sm.nz * half,
-          sm.x + sm.nx * half, edgeElev + 0.01, sm.z + sm.nz * half,
-        ],
-        r * 6,
-      );
+      stations.forEach((lateral, k) => {
+        verts.set(
+          [
+            sm.x + sm.nx * lateral,
+            groundHeightAt(sm.s, lateral, map) + 0.01,
+            sm.z + sm.nz * lateral,
+          ],
+          (r * perRow + k) * 3,
+        );
+      });
     });
     const indices: number[] = [];
     for (let r = 0; r < rows.length; r++) {
-      const a = r * 2;
-      const b = ((r + 1) % rows.length) * 2;
-      indices.push(a, b, a + 1, b, b + 1, a + 1);
+      const a = r * perRow;
+      const b = ((r + 1) % rows.length) * perRow;
+      for (let k = 0; k < perRow - 1; k++) {
+        // Stations run right-to-left (-lateral to +lateral), so this
+        // winding faces up like the visual road ribbon.
+        indices.push(a + k, a + k + 1, b + k, b + k, a + k + 1, b + k + 1);
+      }
     }
     const road = this.world.createRigidBody(R.RigidBodyDesc.fixed());
     this.world.createCollider(

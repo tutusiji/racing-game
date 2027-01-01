@@ -1221,44 +1221,19 @@ function buildDoraemon(): NpcBuild {
   return { parts: p, height: 14.6 };
 }
 
-const NPC_CAST: Array<{ name: string; build: () => NpcBuild }> = [
-  { name: "火影忍者", build: buildNaruto },
-  { name: "马里奥", build: buildMario },
-  { name: "孙悟空", build: buildWukong },
-  { name: "奥特曼", build: buildUltraman },
-  { name: "兔八哥", build: buildBugs },
-  { name: "哪吒", build: buildNezha },
-  { name: "猪八戒", build: buildBajie },
-  { name: "皮卡丘", build: buildPikachu },
-  { name: "哆啦A梦", build: buildDoraemon },
+// No name plates over the NPCs (user request): the figures stand on
+// their own without floating labels.
+const NPC_CAST: Array<() => NpcBuild> = [
+  buildNaruto,
+  buildMario,
+  buildWukong,
+  buildUltraman,
+  buildBugs,
+  buildNezha,
+  buildBajie,
+  buildPikachu,
+  buildDoraemon,
 ];
-
-function npcNamePlate(name: string): THREE.Sprite {
-  const canvas = document.createElement("canvas");
-  canvas.width = 320;
-  canvas.height = 84;
-  const g = canvas.getContext("2d")!;
-  g.fillStyle = "rgba(10,18,28,0.62)";
-  g.beginPath();
-  g.roundRect(6, 10, 308, 64, 32);
-  g.fill();
-  g.strokeStyle = "rgba(255,255,255,0.55)";
-  g.lineWidth = 3;
-  g.stroke();
-  g.fillStyle = "#fff8e8";
-  g.font = "700 40px 'PingFang SC','Microsoft YaHei',sans-serif";
-  g.textAlign = "center";
-  g.textBaseline = "middle";
-  g.fillText(name, 160, 44);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  const sprite = new THREE.Sprite(
-    new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }),
-  );
-  sprite.scale.set(8.6, 2.25, 1);
-  sprite.userData.noCast = true;
-  return sprite;
-}
 
 /** Place the cast along both sides of the road, alternating sides,
     facing oncoming traffic. Returns animators for world.update. */
@@ -1290,8 +1265,8 @@ function placeNpcs(root: THREE.Object3D, rng: () => number, map: MapId): NpcAnim
       }
     }
     if (!placed) continue;
-    const cast = NPC_CAST[i % NPC_CAST.length]!;
-    const built = cast.build();
+    const build = NPC_CAST[i % NPC_CAST.length]!;
+    const built = build();
     const group = new THREE.Group();
     const body = new THREE.Mesh(
       mergeParts(built.parts),
@@ -1306,9 +1281,6 @@ function placeNpcs(root: THREE.Object3D, rng: () => number, map: MapId): NpcAnim
     // Face the road a little upstream so approaching drivers see the face.
     const look = track.at(s - 18);
     group.rotation.y = Math.atan2(look.x - px, look.z - pz);
-    const plate = npcNamePlate(cast.name);
-    plate.position.y = built.height + 2.3;
-    group.add(plate);
     const shadow = new THREE.Mesh(new THREE.PlaneGeometry(10.5, 10.5).rotateX(-Math.PI / 2), shadowMat);
     shadow.position.set(px, baseY + 0.05, pz);
     shadow.renderOrder = 1;
