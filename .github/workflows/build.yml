@@ -71,5 +71,7 @@ jobs:
           mkdir -p ~/.ssh
           printf '%s\n' "$RACE_SSH_KEY" > ~/.ssh/race_key
           chmod 600 ~/.ssh/race_key
-          scp -i ~/.ssh/race_key -o StrictHostKeyChecking=accept-new sync-server/race-sync-go "$RACE_USER@$RACE_HOST:/opt/race-sync/race-sync-go.new"
+          ls -l "$GITHUB_WORKSPACE/sync-server/race-sync-go"
+          ssh -i ~/.ssh/race_key -o StrictHostKeyChecking=accept-new "$RACE_USER@$RACE_HOST" 'mkdir -p /opt/race-sync'
+          scp -i ~/.ssh/race_key -o StrictHostKeyChecking=accept-new "$GITHUB_WORKSPACE/sync-server/race-sync-go" "$RACE_USER@$RACE_HOST:/opt/race-sync/race-sync-go.new"
           ssh -i ~/.ssh/race_key -o StrictHostKeyChecking=accept-new "$RACE_USER@$RACE_HOST" 'chmod +x /opt/race-sync/race-sync-go.new && mv /opt/race-sync/race-sync-go.new /opt/race-sync/race-sync-go && WT_PORT=8443 pm2 restart race-sync --update-env'
