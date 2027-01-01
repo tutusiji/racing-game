@@ -204,6 +204,11 @@ interface AiCar {
   latVel: number;
   /** Visual yaw kick from collision torque, decays to zero. */
   yawOffset: number;
+  /** performance.now() until which a solid hit leaves this car
+      staggered: slower target pace, gentler speed recovery, slower
+      drift back to the racing line — a hit visibly costs it time
+      instead of being shrugged off in a few frames. */
+  staggerUntil: number;
 }
 
 /** One timestamped snapshot of a remote car, kept for interpolation.
@@ -464,6 +469,7 @@ export class Game {
         boosting: false,
         latVel: 0,
         yawOffset: 0,
+        staggerUntil: 0,
       };
     });
     const rng = mulberry32(777);
@@ -1527,7 +1533,7 @@ export class Game {
         }
         if (this.mapId === "obstacle") this.stepProps(dt, now);
       }
-      this.collide(now);
+      this.collide(now, dt);
       this.updateProgress(now);
       const fwdAbs = Math.abs(this.forwardSpeed());
       this.distanceM += fwdAbs * dt;
@@ -1814,7 +1820,17 @@ export class Game {
           target *= clamp(1 + diff * 0.0011, 0.9, 1.13);
         }
         if (car.finished) target = Math.min(target, 17);
-        car.speed += clamp(target - car.speed, -22 * dt, 13 * dt);
+        // Staggered after a solid hit: pace drops and both the
+        // slow-down (pushed faster than target) and the recovery
+        // acceleration are capped low, so the shove stays visible
+        // for a second-plus instead of snapping back instantly.
+        const staggered = now < car.staggerUntil;
+        if (staggered) target *= 0.82;
+        car.speed += clamp(
+          target - car.speed,
+          -(staggered ? 7 : 22) * dt,
+          (staggered ? 5 : 13) * dt,
+        );
         car.s += car.speed * dt;
         // AI racing line stays on the left half, clear of the humans.
         let wander = -2.4 + Math.sin(now / 3400 + car.phase * 2.1) * 1.5;
@@ -1833,8 +1849,9 @@ export class Game {
           }
         }
         car.lateral = clamp(car.lateral + car.latVel * dt, -6.2, 6.2);
-        car.latVel *= Math.exp(-2.6 * dt);
-        car.lateral += (wander - car.lateral) * Math.min(1, dt * 0.7);
+        car.latVel *= Math.exp(-(staggered ? 1.5 : 2.6) * dt);
+        car.lateral +=
+          (wander - car.lateral) * Math.min(1, dt * (staggered ? 0.35 : 0.7));
         if (
           this.phase === "racing" &&
           !car.finished &&
@@ -1861,7 +1878,7 @@ export class Game {
         }
       }
       car.heading = sm.heading;
-      car.yawOffset *= Math.exp(-3.2 * dt);
+      car.yawOffset *= Math.exp(-2.0 * dt);
       car.wheelSpin += (car.speed / 0.43) * dt;
     }
   }
@@ -1955,12 +1972,21 @@ export class Game {
         car.heading = angleLerp(car.heading, tHeading, k);
       }
       car.wheelSpin += (tSpeed / 0.43) * dt;
-      // Collision offset springs back to the synced path.
-      car.offsetVelX += (-car.offsetX * 20 - car.offsetVelX * 6.5) * dt;
-      car.offsetVelZ += (-car.offsetZ * 20 - car.offsetVelZ * 6.5) * dt;
+      // Collision offset springs back to the synced path. Soft enough
+      // that a solid hit visibly shoves the car a metre-plus off its
+      // line for the better part of a second (the old stiff spring
+      // swallowed the push in ~0.2s), capped so repeated hits can't
+      // walk the visual far from its synced truth.
+      car.offsetVelX += (-car.offsetX * 9 - car.offsetVelX * 3.4) * dt;
+      car.offsetVelZ += (-car.offsetZ * 9 - car.offsetVelZ * 3.4) * dt;
       car.offsetX += car.offsetVelX * dt;
       car.offsetZ += car.offsetVelZ * dt;
-      car.yawOffset *= Math.exp(-3.2 * dt);
+      const offLen = Math.hypot(car.offsetX, car.offsetZ);
+      if (offLen > 3.2) {
+        car.offsetX *= 3.2 / offLen;
+        car.offsetZ *= 3.2 / offLen;
+      }
+      car.yawOffset *= Math.exp(-2.0 * dt);
     }
   }
 
@@ -2044,53 +2070,82 @@ export class Game {
     }
   }
 
-  private collide(now: number): void {
-    // Car-car collisions: equal-mass impulse along the contact normal
-    // with restitution 0.42. Momentum is split symmetrically — the
-    // striker slows, the struck car is visibly pushed — positional
-    // separation moves each car half the penetration, and a small
-    // torque kick turns both noses. Two solver iterations keep
-    // multi-car pile-ups stable without tunneling. Remote cars are
-    // pushed through their local offset spring (see RemoteCar).
+  /** Car-car collisions: one equal-mass impulse solver for every
+      pair (self / AI / remote), in both physics backends. Rapier
+      keeps other cars out of the chassis' contact set (a kinematic
+      body is an infinite-mass wall — the old setup where hitting
+      anyone only ever hurt the player), so this solver is the single
+      authority on car-car contact and the split is symmetric by
+      construction: the striker gives up (1+e)/2 of the closing speed
+      along the contact normal, the struck car gains exactly that,
+      plus a tangential friction scrub and a torque kick that turns
+      both noses. Positional separation moves each car half the
+      penetration. AI cars take the hit in their logical speed /
+      lateral velocity and stagger; remote cars through their local
+      offset spring (their own client solves the same hit from its
+      side, so both drivers feel it); the self car's share goes to
+      the Rapier chassis or the arcade velocity, whichever is live.
+      Contact shape is an oriented box per car (SAT in the XZ plane),
+      so a rear-end shove, a side swipe and a T-bone all connect at
+      the real bodywork instead of a compromise circle. */
+  private collide(now: number, dt: number): void {
     interface Body {
       x: number;
       z: number;
+      y: number;
       vx: number;
       vz: number;
+      heading: number;
+      isSelf: boolean;
       move: (dx: number, dz: number) => void;
       impulse: (dvx: number, dvz: number) => void;
       yaw: (dHeading: number) => void;
+      /** Notified with the normal impulse magnitude on a solid hit. */
+      hit?: (strength: number) => void;
     }
-    const bodies: Body[] = this.rapier
-      ? []
-      : [
+    const rapier = this.rapier;
+    const bodies: Body[] = [
       {
         x: this.x,
         z: this.z,
+        y: this.y,
         vx: this.velX,
         vz: this.velZ,
+        heading: this.heading,
+        isSelf: true,
         move: (dx, dz) => {
           this.x += dx;
           this.z += dz;
+          rapier?.applySelfHit(0, 0, dx, dz, 0);
         },
         impulse: (dvx, dvz) => {
           this.velX += dvx;
           this.velZ += dvz;
+          rapier?.applySelfHit(dvx, dvz, 0, 0, 0);
         },
         yaw: (d) => {
-          this.heading += d;
+          if (rapier) {
+            // Chassis yaw-rate kick; angular damping + steering bleed
+            // it off over the next few tenths of a second.
+            rapier.applySelfHit(0, 0, 0, 0, d * 7);
+          } else {
+            this.heading += d;
+          }
           this.steerVis = clamp(this.steerVis + d * 2.2, -1, 1);
         },
       },
-        ];
+    ];
     for (const car of this.ai) {
       if (!car.active) continue;
       const sm = track.at(car.s);
       bodies.push({
         x: car.x,
         z: car.z,
+        y: car.y,
         vx: sm.tx * car.speed + sm.nx * car.latVel,
         vz: sm.tz * car.speed + sm.nz * car.latVel,
+        heading: car.heading,
+        isSelf: false,
         move: (dx, dz) => {
           car.s += dx * sm.tx + dz * sm.tz;
           car.lateral = clamp(car.lateral + dx * sm.nx + dz * sm.nz, -6.2, 6.2);
@@ -2104,7 +2159,12 @@ export class Game {
           car.latVel = clamp(nvx * sm.nx + nvz * sm.nz, -14, 14);
         },
         yaw: (d) => {
-          car.yawOffset = clamp(car.yawOffset + d, -0.5, 0.5);
+          car.yawOffset = clamp(car.yawOffset + d, -0.55, 0.55);
+        },
+        hit: (strength) => {
+          if (strength > 2.2) {
+            car.staggerUntil = Math.max(car.staggerUntil, now + 1200);
+          }
         },
       });
     }
@@ -2112,38 +2172,84 @@ export class Game {
       bodies.push({
         x: car.x + car.offsetX,
         z: car.z + car.offsetZ,
+        y: car.y,
         vx: Math.cos(car.heading) * car.state.speed + car.offsetVelX,
         vz: Math.sin(car.heading) * car.state.speed + car.offsetVelZ,
+        heading: car.heading,
+        isSelf: false,
         move: (dx, dz) => {
           car.offsetX += dx;
           car.offsetZ += dz;
         },
         impulse: (dvx, dvz) => {
-          car.offsetVelX += dvx;
-          car.offsetVelZ += dvz;
+          car.offsetVelX = clamp(car.offsetVelX + dvx, -16, 16);
+          car.offsetVelZ = clamp(car.offsetVelZ + dvz, -16, 16);
         },
         yaw: (d) => {
-          car.yawOffset = clamp(car.yawOffset + d, -0.5, 0.5);
+          car.yawOffset = clamp(car.yawOffset + d, -0.55, 0.55);
         },
       });
     }
-    const RESTITUTION = 0.42;
-    const MIN_DIST = 3.0;
-    let thudded = false;
+    // Restitution kept low: a shove, not a bounce. At e=0.22 the
+    // struck car still takes 61% of the closing speed — clearly
+    // launched — while the striker keeps enough momentum to drive
+    // through instead of ricocheting off.
+    const RESTITUTION = 0.22;
+    const HALF_LEN = 2.2; // oriented-box half extents, metres
+    const HALF_WID = 0.95;
+    const BROAD = 4.9; // > 2 * box diagonal
+    // Separation stiffness as a rate, so the push-out speed is the
+    // same at any frame rate; two iterations keep pile-ups stable.
+    const sepRate = 1 - Math.exp(-30 * dt);
+    let selfHitStrength = 0;
     for (let iter = 0; iter < 2; iter++) {
       for (let i = 0; i < bodies.length; i++) {
         for (let j = i + 1; j < bodies.length; j++) {
           const a = bodies[i]!;
           const b = bodies[j]!;
+          if (Math.abs(a.y - b.y) > 1.3) continue; // jumped clean over
           const dx = b.x - a.x;
           const dz = b.z - a.z;
-          const d2 = dx * dx + dz * dz;
-          if (d2 > MIN_DIST * MIN_DIST || d2 < 0.0001) continue;
-          const d = Math.sqrt(d2);
-          const nx = dx / d;
-          const nz = dz / d;
-          // Positional separation: half each.
-          const push = ((MIN_DIST - d) / 2) * 0.85;
+          if (dx * dx + dz * dz > BROAD * BROAD) continue;
+          // SAT over both cars' forward/right axes.
+          const afx = Math.cos(a.heading);
+          const afz = Math.sin(a.heading);
+          const bfx = Math.cos(b.heading);
+          const bfz = Math.sin(b.heading);
+          const axes: Array<[number, number]> = [
+            [afx, afz],
+            [-afz, afx],
+            [bfx, bfz],
+            [-bfz, bfx],
+          ];
+          let penetration = Infinity;
+          let nx = 0;
+          let nz = 0;
+          let separated = false;
+          for (const [ax, az] of axes) {
+            const ra =
+              HALF_LEN * Math.abs(ax * afx + az * afz) +
+              HALF_WID * Math.abs(ax * -afz + az * afx);
+            const rb =
+              HALF_LEN * Math.abs(ax * bfx + az * bfz) +
+              HALF_WID * Math.abs(ax * -bfz + az * bfx);
+            const dist = dx * ax + dz * az;
+            const overlap = ra + rb - Math.abs(dist);
+            if (overlap <= 0) {
+              separated = true;
+              break;
+            }
+            if (overlap < penetration) {
+              penetration = overlap;
+              const sign = dist >= 0 ? 1 : -1;
+              nx = ax * sign;
+              nz = az * sign;
+            }
+          }
+          if (separated) continue;
+          // Positional separation: half each, capped so a deep
+          // spawn overlap resolves over a few frames, not a teleport.
+          const push = Math.min(penetration / 2, 0.6) * sepRate;
           a.move(-nx * push, -nz * push);
           b.move(nx * push, nz * push);
           a.x -= nx * push;
@@ -2152,30 +2258,48 @@ export class Game {
           b.z += nz * push;
           // Normal impulse, equal masses.
           const vn = (b.vx - a.vx) * nx + (b.vz - a.vz) * nz;
-          if (vn < 0) {
-            const impulse = (-(1 + RESTITUTION) * vn) / 2;
-            a.impulse(-impulse * nx, -impulse * nz);
-            b.impulse(impulse * nx, impulse * nz);
-            a.vx -= impulse * nx;
-            a.vz -= impulse * nz;
-            b.vx += impulse * nx;
-            b.vz += impulse * nz;
-            // Torque from the contact point offset.
-            const cx = (a.x + b.x) / 2;
-            const cz = (a.z + b.z) / 2;
-            const torqueA = ((cx - a.x) * -impulse * nz - (cz - a.z) * -impulse * nx) * 0.006;
-            const torqueB = ((cx - b.x) * impulse * nz - (cz - b.z) * impulse * nx) * 0.006;
-            a.yaw(clamp(torqueA, -0.07, 0.07));
-            b.yaw(clamp(torqueB, -0.07, 0.07));
-            if (iter === 0 && (i === 0 || j === 0) && vn < -2.2) thudded = true;
+          if (vn >= 0) continue;
+          const impulse = (-(1 + RESTITUTION) * vn) / 2;
+          // Tangential friction: scrub a slice of the relative slide
+          // so side swipes drag both cars instead of gliding past.
+          const tx = -nz;
+          const tz = nx;
+          const vt = (b.vx - a.vx) * tx + (b.vz - a.vz) * tz;
+          const friction = clamp(-vt * 0.09, -(impulse * 0.6 + 0.3), impulse * 0.6 + 0.3);
+          const dvx = impulse * nx + friction * tx;
+          const dvz = impulse * nz + friction * tz;
+          a.impulse(-dvx, -dvz);
+          b.impulse(dvx, dvz);
+          a.vx -= dvx;
+          a.vz -= dvz;
+          b.vx += dvx;
+          b.vz += dvz;
+          // Torque from the contact point offset (midpoint approx).
+          const cx = (a.x + b.x) / 2;
+          const cz = (a.z + b.z) / 2;
+          const torqueA = ((cx - a.x) * -dvz - (cz - a.z) * -dvx) * 0.007;
+          const torqueB = ((cx - b.x) * dvz - (cz - b.z) * dvx) * 0.007;
+          a.yaw(clamp(torqueA, -0.09, 0.09));
+          b.yaw(clamp(torqueB, -0.09, 0.09));
+          if (iter === 0) {
+            a.hit?.(impulse);
+            b.hit?.(impulse);
+            if (a.isSelf || b.isSelf) {
+              selfHitStrength = Math.max(selfHitStrength, impulse);
+            }
           }
         }
       }
     }
-    if (thudded && now - this.lastThudAt > 240) {
+    if (selfHitStrength > 1.4 && now - this.lastThudAt > 240) {
       this.lastThudAt = now;
-      this.thud();
-      if (!this.reducedMotion) this.shake = Math.max(this.shake, 0.16);
+      this.thud(clamp(0.35 + selfHitStrength * 0.07, 0.35, 1));
+      if (!this.reducedMotion) {
+        this.shake = Math.max(
+          this.shake,
+          0.1 + Math.min(0.14, selfHitStrength * 0.012),
+        );
+      }
     }
   }
 

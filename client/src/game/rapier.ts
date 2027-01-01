@@ -2,7 +2,16 @@
 // tuned from the rapier-wasm-wu-li-yuan-xing prototype: suspension
 // stiffness 30 / compression 0.85 / relaxation 0.9 / travel 0.5 /
 // frictionSlip 2.2, engine force with speed-cap taper, brake impulse,
-// downforce, jump impulse, kinematic other cars, dynamic props.
+// downforce, jump impulse, dynamic props.
+//
+// Car-car contact is deliberately NOT solved here. AI / remote cars
+// are kinematic bodies (their logical motion is authoritative), and a
+// kinematic body is an infinite-mass wall: the self car absorbed the
+// whole hit and bounced off while the other car never reacted. So
+// collision groups keep other cars out of the chassis' contact set
+// (they only shove props), and the engine's equal-mass impulse solver
+// (Game.collide) resolves every car-car hit symmetrically, feeding
+// the self car's share back through applySelfHit().
 //
 // The engine keeps its logical state (x/y/z/heading/velocity) as the
 // interface for sync, HUD, progress and camera; this module owns the
@@ -35,6 +44,29 @@ type VehicleController = ReturnType<World["createVehicleController"]>;
 export const CHASSIS_Y = 0.6;
 const GRAVITY = -16;
 const WHEEL_RADIUS = 0.46;
+
+// Collision groups (membership in the high 16 bits, filter in the low
+// 16). The chassis only touches ground and props; other cars only
+// touch props; props touch everything. Car-car hits never reach the
+// rigid-body solver — see the header note.
+const GROUP_SELF = 0b0001;
+const GROUP_OTHER = 0b0010;
+const GROUP_PROP = 0b0100;
+const GROUP_GROUND = 0b1000;
+function groups(member: number, filter: number): number {
+  return (member << 16) | filter;
+}
+const SELF_GROUPS = groups(GROUP_SELF, GROUP_GROUND | GROUP_PROP);
+const OTHER_GROUPS = groups(GROUP_OTHER, GROUP_PROP);
+const PROP_GROUPS = groups(
+  GROUP_PROP,
+  GROUP_SELF | GROUP_OTHER | GROUP_PROP | GROUP_GROUND,
+);
+const GROUND_GROUPS = groups(GROUP_GROUND, GROUP_SELF | GROUP_PROP);
+// Wheel raycasts share the chassis' view of the world: ground and
+// props are drivable surfaces, other cars are not (a wheel ray hitting
+// a kinematic car would jack the suspension up mid-collision).
+const WHEEL_RAY_GROUPS = SELF_GROUPS;
 
 export interface RapierDriveInput {
   throttle: boolean;
@@ -114,6 +146,7 @@ export class RapierPhysics {
         .setDensity(100)
         .setFriction(0.5)
         .setRestitution(0.12)
+        .setCollisionGroups(SELF_GROUPS)
         .setTranslation(0, -0.16, 0),
       this.chassis,
     );
@@ -173,7 +206,9 @@ export class RapierPhysics {
       R.RigidBodyDesc.fixed().setTranslation(0, -0.5, 0),
     );
     this.world.createCollider(
-      R.ColliderDesc.cuboid(320, 0.5, 320).setFriction(1.0),
+      R.ColliderDesc.cuboid(320, 0.5, 320)
+        .setFriction(1.0)
+        .setCollisionGroups(GROUND_GROUPS),
       grass,
     );
     this.groundBodies.push(grass);
@@ -221,7 +256,9 @@ export class RapierPhysics {
     }
     const road = this.world.createRigidBody(R.RigidBodyDesc.fixed());
     this.world.createCollider(
-      R.ColliderDesc.trimesh(verts, new Uint32Array(indices)).setFriction(1.0),
+      R.ColliderDesc.trimesh(verts, new Uint32Array(indices))
+        .setFriction(1.0)
+        .setCollisionGroups(GROUND_GROUPS),
       road,
     );
     this.groundBodies.push(road);
@@ -251,7 +288,9 @@ export class RapierPhysics {
             .setRotation(q),
         );
         this.world.createCollider(
-          R.ColliderDesc.cuboid(2.55, 0.3, 1.8).setFriction(1.0),
+          R.ColliderDesc.cuboid(2.55, 0.3, 1.8)
+            .setFriction(1.0)
+            .setCollisionGroups(GROUND_GROUPS),
           body,
         );
         this.groundBodies.push(body);
@@ -288,7 +327,8 @@ export class RapierPhysics {
       desc
         .setDensity(Math.max(8, spec.mass * 55))
         .setFriction(0.85)
-        .setRestitution(spec.restitution);
+        .setRestitution(spec.restitution)
+        .setCollisionGroups(PROP_GROUPS);
       this.world.createCollider(desc, body);
       this.propBodies.set(prop, body);
       this.propPrevSpeed.set(prop, 0);
@@ -311,8 +351,10 @@ export class RapierPhysics {
     this.chassis.wakeUp();
   }
 
-  /** Kinematic body for an AI / remote car so the self chassis gets
-      real pushback; their logical motion stays authoritative. */
+  /** Kinematic body for an AI / remote car. It only shoves obstacle
+      props (collision groups keep it out of the chassis' contact
+      set); car-car hits are the engine's equal-mass solver, so this
+      body can never act as an infinite-mass wall against the player. */
   syncOther(
     id: string,
     x: number,
@@ -336,6 +378,7 @@ export class RapierPhysics {
         R.ColliderDesc.cuboid(1.8, 0.42, 0.92)
           .setFriction(0.6)
           .setRestitution(0.25)
+          .setCollisionGroups(OTHER_GROUPS)
           .setTranslation(0, -0.1, 0),
         body,
       );
@@ -355,6 +398,37 @@ export class RapierPhysics {
       z: 0,
       w: Math.cos(yaw / 2),
     });
+  }
+
+  /** Feed the self car's share of a car-car hit (from the engine's
+      equal-mass solver) into the chassis: a horizontal velocity
+      change, a positional separation nudge, and a yaw-rate kick in
+      game heading terms (heading grows opposite rotation.y, hence
+      the sign flip). Vertical velocity is untouched so a hit never
+      launches or grounds the car. */
+  applySelfHit(
+    dvx: number,
+    dvz: number,
+    moveX: number,
+    moveZ: number,
+    yawRate: number,
+  ): void {
+    if (dvx !== 0 || dvz !== 0) {
+      const v = this.chassis.linvel();
+      this.chassis.setLinvel({ x: v.x + dvx, y: v.y, z: v.z + dvz }, true);
+    }
+    if (moveX !== 0 || moveZ !== 0) {
+      const t = this.chassis.translation();
+      this.chassis.setTranslation(
+        { x: t.x + moveX, y: t.y, z: t.z + moveZ },
+        true,
+      );
+    }
+    if (yawRate !== 0) {
+      const w = this.chassis.angvel();
+      this.chassis.setAngvel({ x: w.x, y: w.y - yawRate, z: w.z }, true);
+    }
+    this.chassis.wakeUp();
   }
 
   /** One fixed physics step. Returns the self car's logical state. */
@@ -421,7 +495,7 @@ export class RapierPhysics {
       this.chassis.applyImpulse({ x: 0, y: -df, z: 0 }, true);
     }
 
-    vehicle.updateVehicle(dt);
+    vehicle.updateVehicle(dt, undefined, WHEEL_RAY_GROUPS);
     this.world.step();
     this.syncPropTransforms(field);
     return this.readSelf(dt);
