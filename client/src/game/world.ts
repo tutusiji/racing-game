@@ -1475,9 +1475,11 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
       addTrim(0.14, 0.24, 0.42, nose - 0.1, s.hoodY - 0.16, side * s.width * 0.34, 0xdff4ff);
       addTrim(0.08, 0.34, 0.07, nose - 0.06, s.hoodY - 0.22, side * s.width * 0.47, 0xfff3b0);
       addTrim(0.12, 0.3, 0.34, tail + 0.04, s.bodyTop - 0.2, side * s.width * 0.36, 0xd81f26);
-      // Side step + brackets, protruding past the flank.
-      addTrim(s.wheelbase + 0.25, 0.09, 0.26, 0, s.clearance - 0.04, side * (s.width / 2 + 0.09), dark);
-      for (const bx of [s.wheelbase / 2 - 0.25, -s.wheelbase / 2 + 0.25]) {
+      // Side step + brackets, protruding past the flank. The step spans
+      // only the gap between the tires (with clearance at both ends) —
+      // a wheelbase-length board would run across both wheel discs.
+      addTrim(s.wheelbase - s.wheelR * 2 - 0.3, 0.09, 0.26, 0, s.clearance - 0.04, side * (s.width / 2 + 0.09), dark);
+      for (const bx of [0.48, -0.48]) {
         addTrim(0.12, 0.16, 0.18, bx, s.clearance + 0.05, side * (s.width / 2 + 0.02), dark);
       }
     }
