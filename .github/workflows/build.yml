@@ -63,7 +63,7 @@ jobs:
           printf '%s\n' "$RACE_SSH_KEY" > ~/.ssh/race_key
           chmod 600 ~/.ssh/race_key
           tar czf race-dist.tgz -C dist .
-          scp -i ~/.ssh/race_key -o StrictHostKeyChecking=accept-new race-dist.tgz "$RACE_USER@$RACE_HOST:/tmp/race-dist.tgz"
+          scp -C -i ~/.ssh/race_key -o StrictHostKeyChecking=accept-new race-dist.tgz "$RACE_USER@$RACE_HOST:/tmp/race-dist.tgz"
           ssh -i ~/.ssh/race_key -o StrictHostKeyChecking=accept-new "$RACE_USER@$RACE_HOST" 'mkdir -p /opt/race-sync/www/assets && tar xzf /tmp/race-dist.tgz -C /opt/race-sync/www/ && chmod -R a+rX /opt/race-sync/www'
       - name: Publish sync server and restart
         if: ${{ env.RACE_SSH_KEY != '' }}
@@ -72,6 +72,8 @@ jobs:
           printf '%s\n' "$RACE_SSH_KEY" > ~/.ssh/race_key
           chmod 600 ~/.ssh/race_key
           ls -l "$GITHUB_WORKSPACE/sync-server/race-sync-go"
+          gzip -9 -c "$GITHUB_WORKSPACE/sync-server/race-sync-go" > race-sync-go.gz
+          ls -l race-sync-go.gz
           ssh -i ~/.ssh/race_key -o StrictHostKeyChecking=accept-new "$RACE_USER@$RACE_HOST" 'mkdir -p /opt/race-sync'
-          scp -i ~/.ssh/race_key -o StrictHostKeyChecking=accept-new "$GITHUB_WORKSPACE/sync-server/race-sync-go" "$RACE_USER@$RACE_HOST:/opt/race-sync/race-sync-go.new"
-          ssh -i ~/.ssh/race_key -o StrictHostKeyChecking=accept-new "$RACE_USER@$RACE_HOST" 'chmod +x /opt/race-sync/race-sync-go.new && mv /opt/race-sync/race-sync-go.new /opt/race-sync/race-sync-go && WT_PORT=8443 pm2 restart race-sync --update-env'
+          scp -C -i ~/.ssh/race_key -o StrictHostKeyChecking=accept-new race-sync-go.gz "$RACE_USER@$RACE_HOST:/opt/race-sync/race-sync-go.gz"
+          ssh -i ~/.ssh/race_key -o StrictHostKeyChecking=accept-new "$RACE_USER@$RACE_HOST" 'gzip -dc /opt/race-sync/race-sync-go.gz > /opt/race-sync/race-sync-go.new && chmod +x /opt/race-sync/race-sync-go.new && mv /opt/race-sync/race-sync-go.new /opt/race-sync/race-sync-go && WT_PORT=8443 pm2 restart race-sync --update-env'
