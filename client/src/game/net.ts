@@ -115,6 +115,27 @@ export type NetStatus = "connecting" | "connected" | "reconnecting" | "error" | 
 /** Which channel currently carries the position sync. */
 export type NetChannel = "wt" | "ws";
 
+/** WebTransport session state for the HUD metrics bar: off (local /
+    solo gate closed), connecting, on (carrying positions), retry
+    (dropped, WS fallback while the backoff runs), unsupported (no
+    WebTransport in this browser), given-up (failure cap reached,
+    WS for the rest of the session). */
+export type WtState = "off" | "connecting" | "on" | "retry" | "unsupported" | "given-up";
+
+/** Live network metrics for the HUD key-metrics bar (FPS lives in the
+    engine HUD). snapHz/sendHz are measured arrival/send rates of the
+    position stream (EMA of packet intervals), null when no packet
+    has moved recently — never the nominal cadence dressed up as a
+    measurement. */
+export interface NetStats {
+  ws: "open" | "connecting" | "closed";
+  channel: NetChannel;
+  syncActive: boolean;
+  wt: WtState;
+  snapHz: number | null;
+  sendHz: number | null;
+}
+
 export interface NetCallbacks {
   /** receivedAt is the local performance.now() receipt time, used as the
       timestamp for the remote-car interpolation buffer. `map` is null
@@ -269,6 +290,13 @@ export class RaceNet {
       Without a watchdog that state freezes every remote car forever;
       sendState() checks this and forces the WS fallback. */
   private wtLastSnapshotAt = 0;
+  private wtState: WtState = "off";
+  // Measured position-stream rates for the HUD metrics bar: EMA of
+  // snapshot arrival / state send intervals (ms), 0 = no stream yet.
+  private snapIntervalEma = 0;
+  private lastSnapAt = 0;
+  private sendIntervalEma = 0;
+  private lastSendAt = 0;
 
   constructor(cb: NetCallbacks) {
     this.cb = cb;
@@ -323,6 +351,57 @@ export class RaceNet {
     return this.syncActive;
   }
 
+  /** Snapshot of the live network metrics; the HUD polls this at 2Hz
+      instead of subscribing per packet. */
+  stats(): NetStats {
+    const now = performance.now();
+    const hz = (ema: number, lastAt: number): number | null =>
+      ema > 0 && lastAt > 0 && now - lastAt < 1500
+        ? Math.round(1000 / ema)
+        : null;
+    return {
+      ws:
+        this.ws?.readyState === WebSocket.OPEN
+          ? "open"
+          : this.ws?.readyState === WebSocket.CONNECTING
+            ? "connecting"
+            : "closed",
+      channel: this.channel,
+      syncActive: this.syncActive,
+      wt: this.wtState,
+      snapHz: hz(this.snapIntervalEma, this.lastSnapAt),
+      sendHz: hz(this.sendIntervalEma, this.lastSendAt),
+    };
+  }
+
+  private noteSnapshot(at: number): void {
+    if (this.lastSnapAt > 0) {
+      const gap = at - this.lastSnapAt;
+      // A >1s gap is a new stream (reconnect / gate reopen), not a
+      // 1Hz snapshot rate — restart the EMA instead of dragging it.
+      this.snapIntervalEma =
+        gap > 1000 || this.snapIntervalEma === 0
+          ? gap > 1000
+            ? 0
+            : gap
+          : this.snapIntervalEma * 0.85 + gap * 0.15;
+    }
+    this.lastSnapAt = at;
+  }
+
+  private noteSend(at: number): void {
+    if (this.lastSendAt > 0) {
+      const gap = at - this.lastSendAt;
+      this.sendIntervalEma =
+        gap > 1000 || this.sendIntervalEma === 0
+          ? gap > 1000
+            ? 0
+            : gap
+          : this.sendIntervalEma * 0.85 + gap * 0.15;
+    }
+    this.lastSendAt = at;
+  }
+
   /** Network is back / tab visible again: if a reconnect is pending,
       run it now instead of waiting out the backoff (mobile browsers
       suspend timers in the background, so the scheduled retry may be
@@ -359,6 +438,7 @@ export class RaceNet {
     // bursting catch-up reports the server would only supersede.
     this.nextStateAt =
       now - this.nextStateAt > interval ? now + interval : this.nextStateAt + interval;
+    this.noteSend(now);
     if (viaWt) {
       this.sendStateDatagram(fields);
       return;
@@ -600,7 +680,9 @@ export class RaceNet {
         // While WT carries positions, a WS snapshot would double-feed
         // the interpolation buffer; roster names above still refresh.
         if (this.channel !== "wt") {
-          this.cb.onSnapshot(players, performance.now());
+          const at = performance.now();
+          this.noteSnapshot(at);
+          this.cb.onSnapshot(players, at);
         }
         break;
       }
@@ -711,9 +793,14 @@ export class RaceNet {
 
   private async startWt(): Promise<void> {
     const Ctor = webTransportCtor();
+    if (!Ctor) {
+      this.wtState = "unsupported";
+      return;
+    }
     // No WT session while alone in the room (bandwidth gate).
-    if (!Ctor || this.disposed || this.intentionalClose || !this.selfId || !this.syncActive) return;
+    if (this.disposed || this.intentionalClose || !this.selfId || !this.syncActive) return;
     if (this.wt) return;
+    this.wtState = "connecting";
     const gen = ++this.wtGen;
     const room = this.room;
     const playerId = this.selfId;
@@ -759,6 +846,7 @@ export class RaceNet {
       this.wtPendingWrites = 0;
       this.wtUpSince = performance.now();
       this.wtLastSnapshotAt = this.wtUpSince;
+      this.wtState = "on";
       this.setChannel("wt");
       void this.readWtLoop(gen, reader);
     } catch {
@@ -775,6 +863,7 @@ export class RaceNet {
         const players = this.parseSnapshot(value);
         if (players) {
           this.wtLastSnapshotAt = performance.now();
+          this.noteSnapshot(this.wtLastSnapshotAt);
           try {
             this.cb.onSnapshot(players, this.wtLastSnapshotAt);
           } catch (err) {
@@ -896,8 +985,10 @@ export class RaceNet {
       // WT is unreachable from this network (proxy/UDP blocked): stay
       // on WS for the rest of the session instead of logging a failed
       // connection attempt every few seconds.
+      this.wtState = "given-up";
       return;
     }
+    this.wtState = "retry";
     const delay =
       Math.min(WT_RETRY_MAX_MS, WT_RETRY_BASE_MS * 2 ** (this.wtFailures - 1)) +
       Math.random() * 1000;
@@ -912,6 +1003,9 @@ export class RaceNet {
   private teardownWt(): void {
     this.wtGen++;
     window.clearTimeout(this.wtRetryTimer);
+    // scheduleWtRetry (called right after this on a failure) upgrades
+    // this to retry/given-up; a deliberate gate close stays "off".
+    this.wtState = "off";
     this.setChannel("ws");
     const reader = this.wtReader;
     const writer = this.wtWriter;

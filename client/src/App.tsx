@@ -23,7 +23,14 @@ import {
   type RacerRow,
   type RemotePlayerState,
 } from "./game/engine";
-import { RaceNet, type MapId, type NetChannel, type NetPlayer, type NetStatus } from "./game/net";
+import {
+  RaceNet,
+  type MapId,
+  type NetChannel,
+  type NetPlayer,
+  type NetStats,
+  type NetStatus,
+} from "./game/net";
 import { OBSTACLES, elevationAt, formatMs, trackAtFor, trackGeometryFor } from "./game/track";
 import {
   CARS,
@@ -710,6 +717,16 @@ export function App() {
   // Position-sync channel: WebTransport datagrams when available,
   // WebSocket fallback otherwise. Shown in the HUD status panel.
   const [netChannel, setNetChannel] = useState<NetChannel>("ws");
+  // Live WS/WT metrics for the always-on key-metrics bar (FPS comes
+  // from the engine HUD). Polled at 2Hz — packet-rate callbacks would
+  // re-render the whole HUD at snapshot rate for a 10px readout.
+  const [netStats, setNetStats] = useState<NetStats | null>(null);
+  useEffect(() => {
+    const tick = () => setNetStats(netRef.current?.stats() ?? null);
+    tick();
+    const timer = window.setInterval(tick, 500);
+    return () => window.clearInterval(timer);
+  }, []);
   // Play mode: local (default — solo race / free practice, never
   // connects to the sync server, zero bandwidth) vs online (explicit
   // 开房间/加入房间）. Not persisted: every load defaults to local so
@@ -1469,6 +1486,100 @@ export function App() {
         : netStatus === "error" || netStatus === "closed"
           ? "bg-red-400"
           : "bg-[#ffc93c]";
+  // Key-metrics bar segments: FPS (engine) + WS/WT state and the
+  // measured snapshot rate of whichever channel carries positions.
+  // Touch gets terse values so the pill fits between the minimap and
+  // the leaderboard on a 360px phone; desktop spells the states out.
+  const fpsValue = hud?.fps ?? null;
+  const snapHz = netStats?.snapHz ?? null;
+  const wsMetric: MetricSegment = (() => {
+    if (netStatus === "connected") {
+      return syncActive && netChannel === "ws"
+        ? {
+            label: "WS",
+            value: snapHz != null ? (isTouch ? `${snapHz}Hz` : `同步中 ${snapHz}Hz`) : "同步中",
+            dot: "bg-emerald-400",
+            tone: "text-emerald-300",
+          }
+        : { label: "WS", value: isTouch ? "已连" : "已连接", dot: "bg-emerald-400", tone: "text-emerald-300" };
+    }
+    if (netStatus === "connecting")
+      return { label: "WS", value: "连接中", dot: "bg-[#ffc93c]", tone: "text-[#ffd970]" };
+    if (netStatus === "reconnecting")
+      return { label: "WS", value: "重连中", dot: "bg-[#ffc93c]", tone: "text-[#ffd970]" };
+    if (netStatus === "error")
+      return { label: "WS", value: isTouch ? "拒绝" : "被拒绝", dot: "bg-red-400", tone: "text-red-300" };
+    return mode === "local"
+      ? { label: "WS", value: "本地", dot: "bg-[#45ddff]", tone: "text-[#a5ecff]" }
+      : { label: "WS", value: "未连接", dot: "bg-white/35", tone: "text-white/55" };
+  })();
+  const wtMetric: MetricSegment = (() => {
+    const wt = netStats?.wt ?? "off";
+    if (syncActive && netChannel === "wt")
+      return {
+        label: "WT",
+        value: snapHz != null ? (isTouch ? `${snapHz}Hz` : `同步中 ${snapHz}Hz`) : "同步中",
+        dot: "bg-[#45ddff]",
+        tone: "text-[#a5ecff]",
+      };
+    if (wt === "connecting")
+      return { label: "WT", value: "连接中", dot: "bg-[#ffc93c]", tone: "text-[#ffd970]" };
+    if (wt === "retry")
+      return {
+        label: "WT",
+        value: isTouch ? "重试" : "重试中·走WS",
+        dot: "bg-[#ff9f43]",
+        tone: "text-[#ffd3a3]",
+      };
+    if (wt === "given-up")
+      return {
+        label: "WT",
+        value: isTouch ? "不可用" : "不可用·走WS",
+        dot: "bg-[#ff9f43]",
+        tone: "text-[#ffd3a3]",
+      };
+    if (wt === "unsupported")
+      return { label: "WT", value: "不支持", dot: "bg-white/35", tone: "text-white/55" };
+    // Off: solo online room is standby (gate opens with player 2);
+    // local mode never opens it at all.
+    return netStatus === "connected"
+      ? { label: "WT", value: "待机", dot: "bg-[#ffc93c]", tone: "text-[#ffd970]" }
+      : { label: "WT", value: isTouch ? "未开" : "未开启", dot: "bg-white/35", tone: "text-white/55" };
+  })();
+  const metricSegments: MetricSegment[] = [
+    {
+      label: "FPS",
+      value: fpsValue != null ? String(fpsValue) : "--",
+      dot:
+        fpsValue == null
+          ? "bg-white/35"
+          : fpsValue >= 50
+            ? "bg-[#b8f135]"
+            : fpsValue >= 30
+              ? "bg-[#ffc93c]"
+              : "bg-red-400",
+      tone:
+        fpsValue == null
+          ? "text-white/55"
+          : fpsValue >= 50
+            ? "text-[#d8ff8a]"
+            : fpsValue >= 30
+              ? "text-[#ffd970]"
+              : "text-red-300",
+    },
+    wsMetric,
+    wtMetric,
+    ...(syncActive && hud?.syncDelayMs != null
+      ? [
+          {
+            label: isTouch ? "" : "延迟",
+            value: `~${hud.syncDelayMs}ms`,
+            dot: "bg-[#c9a7ff]",
+            tone: "text-[#e2ccff]",
+          } satisfies MetricSegment,
+        ]
+      : []),
+  ];
   const racers = hud?.racers ?? [];
   // Mobile leaderboard is a slim strip: top 5 + yourself, so it
   // never eats the track view. Desktop keeps up to 8 rows.
@@ -1630,14 +1741,17 @@ export function App() {
       <div ref={containerRef} className="absolute inset-0" />
       <OverlayBoundary>
 
-      {/* Mobile top bar: pause / respawn / camera / fullscreen as
-          text buttons centred at the very top, clear of the
-          minimap (left) and leaderboard (right). */}
-      {!menuOpen && isTouch && (
-        <div className="pt-safe-offset-2 absolute top-0 left-1/2 z-20 flex -translate-x-1/2 px-1">
-          {mobileTopButtons}
-        </div>
-      )}
+      {/* Top-centre stack: mobile text buttons (pause / respawn /
+          camera / fullscreen, race only) above the always-on
+          key-metrics bar — FPS + WS/WT state + measured sync rate —
+          visible in the menu, lobby and race on phone and desktop,
+          clear of the minimap (left) and leaderboard (right). */}
+      <div className="pt-safe-offset-2 pointer-events-none absolute top-0 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-1 px-1">
+        {!menuOpen && isTouch && (
+          <div className="pointer-events-auto">{mobileTopButtons}</div>
+        )}
+        <KeyMetricsBar segments={metricSegments} compact={isTouch} />
+      </div>
 
       {/* Top-left HUD column: garage title in the menu; while driving,
           buttons (desktop) / cockpit (lap, timing, speed, minimap) /
@@ -3367,6 +3481,45 @@ function Icon({ name, className = "h-5 w-5" }: { name: IconName; className?: str
     >
       {paths[name]}
     </svg>
+  );
+}
+
+interface MetricSegment {
+  label: string;
+  value: string;
+  /** Status dot colour class. */
+  dot: string;
+  /** Value text colour class. */
+  tone: string;
+}
+
+/** Always-on key-metrics pill: FPS · WS · WT (+ sync delay while
+    position sync runs). One line, tabular numbers, status dots —
+    readable at a glance without covering the track. */
+function KeyMetricsBar({
+  segments,
+  compact,
+}: {
+  segments: MetricSegment[];
+  compact: boolean;
+}) {
+  return (
+    <div
+      className={`race-glass race-num flex items-center whitespace-nowrap rounded-full ${
+        compact ? "gap-1.5 px-2 py-0.5 text-[10px]" : "gap-2.5 px-3 py-1 text-[11px]"
+      } font-black`}
+      role="status"
+      aria-label={`关键指标：${segments.map((s) => `${s.label} ${s.value}`).join("，")}`}
+    >
+      {segments.map((seg, i) => (
+        <span key={`${seg.label}-${i}`} className="flex items-center gap-1">
+          {i > 0 && <span className="mr-0.5 h-3 w-px bg-white/16" aria-hidden="true" />}
+          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${seg.dot}`} aria-hidden="true" />
+          {seg.label && <span className="tracking-wide text-white/52">{seg.label}</span>}
+          <span className={seg.tone}>{seg.value}</span>
+        </span>
+      ))}
+    </div>
   );
 }
 
