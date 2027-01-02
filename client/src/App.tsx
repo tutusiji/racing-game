@@ -742,7 +742,7 @@ export function App() {
     return () => document.removeEventListener("fullscreenchange", update);
   }, []);
   // Auto-throttle is mobile-only, default ON there: no throttle button
-  // to hold, right thumb steers, left thumb owns nitro/brake; brake
+  // to hold, right thumb steers, left thumb owns nitro/reverse; reverse
   // overrides it and releasing brake resumes. Persisted, toggleable in
   // the garage (switch renders on touch devices only). PC never
   // auto-runs: manual W/arrow throttle, no switch, and a desktop
@@ -1484,7 +1484,7 @@ export function App() {
         : { racer: racers[cap - 1]!, rank: cap },
     ];
   })();
-  // Bottom-right gauge cluster values (engine-computed power load +
+  // Gauge cluster values (engine-computed power load +
   // nitro state; needles animate between the 10Hz HUD updates).
   const powerValue = Math.min(1, Math.max(0, hud?.power ?? 0));
   // HUD badge: auto-throttle is armed while driving (not after finish,
@@ -1527,7 +1527,7 @@ export function App() {
   const canStart = isHost && (netStatus !== "connected" || allReady);
 
   // Desktop utility buttons: top of the left HUD column. Mobile gets
-  // the compact icon-only top bar below instead (pause / respawn /
+  // the compact text-button top bar below instead (pause / respawn /
   // camera / fullscreen) — sound & help live in the menu sheet, so
   // nothing extra covers the track while driving.
   const utilityButtons = (
@@ -1575,53 +1575,54 @@ export function App() {
     </>
   );
 
+  // Mobile top controls are text buttons in one segmented glass bar:
+  // 暂停 / 复原 / 视角 / 全屏 as words, no icons to decode mid-race.
+  // Compact padding keeps the bar clear of the minimap (left) and
+  // leaderboard (right) even on a 360px-wide phone.
   const mobileTopBtn =
-    "race-glass race-btn race-touch-control flex h-9 w-9 items-center justify-center rounded-full text-white/90 hover:border-white/32";
+    "race-btn race-touch-control flex h-8 items-center justify-center rounded-full px-2 text-[11px] font-black whitespace-nowrap hover:bg-white/10 active:bg-white/16";
   const mobileTopButtons = (
-    <>
+    <div className="race-glass flex items-center gap-0.5 rounded-full p-0.5">
       {step === "race" && phase !== "finished" && (
         <button
           type="button"
           aria-label={paused ? "继续" : "暂停"}
-          className={mobileTopBtn}
+          className={`${mobileTopBtn} text-[#ffc93c]`}
           onClick={togglePause}
         >
-          <Icon name={paused ? "play" : "pause"} className="h-4.5 w-4.5 text-[#ffc93c]" />
+          {paused ? "继续" : "暂停"}
         </button>
       )}
       {step === "race" && phase !== "finished" && (
         <button
           type="button"
           aria-label="复原到赛道中央"
-          className={mobileTopBtn}
+          className={`${mobileTopBtn} text-[#45ddff]`}
           onClick={() => {
             gameRef.current?.ensureAudio();
             gameRef.current?.respawn();
           }}
         >
-          <Icon name="restart" className="h-4.5 w-4.5 text-[#45ddff]" />
+          复原
         </button>
       )}
       <button
         type="button"
         aria-label="切换视角"
-        className={mobileTopBtn}
+        className={`${mobileTopBtn} text-white/90`}
         onClick={() => gameRef.current?.toggleCamera()}
       >
-        <Icon name="camera" className="h-4.5 w-4.5 text-[#45ddff]" />
+        视角
       </button>
       <button
         type="button"
         aria-label={isFullscreen ? "退出全屏" : "全屏"}
-        className={mobileTopBtn}
+        className={`${mobileTopBtn} text-[#b8f135]`}
         onClick={() => void toggleFullscreen()}
       >
-        <Icon
-          name={isFullscreen ? "exitFullscreen" : "fullscreen"}
-          className="h-4.5 w-4.5 text-[#b8f135]"
-        />
+        {isFullscreen ? "退出全屏" : "全屏"}
       </button>
-    </>
+    </div>
   );
 
   return (
@@ -1630,10 +1631,10 @@ export function App() {
       <OverlayBoundary>
 
       {/* Mobile top bar: pause / respawn / camera / fullscreen as
-          small icon circles centred at the very top, clear of the
+          text buttons centred at the very top, clear of the
           minimap (left) and leaderboard (right). */}
       {!menuOpen && isTouch && (
-        <div className="pt-safe-offset-2 absolute top-0 left-1/2 z-20 flex -translate-x-1/2 gap-1.5 px-2">
+        <div className="pt-safe-offset-2 absolute top-0 left-1/2 z-20 flex -translate-x-1/2 px-1">
           {mobileTopButtons}
         </div>
       )}
@@ -1696,9 +1697,12 @@ export function App() {
             )}
             {isTouch ? (
               /* Mobile cockpit: live track map + one compact line
-                 (lap / rank / speed / AUTO-MANUAL tag). Timing rows
-                 and the status card are desktop-only — the track
-                 itself is the main view on a phone. */
+                 (lap / rank / speed / AUTO-MANUAL tag), with the
+                 power-output dial under it in the top-left corner.
+                 No nitro dial on mobile, and timing rows / the
+                 status card are desktop-only — the track itself is
+                 the main view on a phone. */
+              <>
               <div className="race-glass race-panel-in w-[5.9rem] overflow-hidden rounded-xl">
                 <div className="p-1.5">
                   <p className="race-num flex items-center justify-between text-[11px] leading-none font-black">
@@ -1729,6 +1733,17 @@ export function App() {
                   </p>
                 </div>
               </div>
+              {/* Power output only — the nitro dial is desktop-only. */}
+              <div className="flex w-[5.9rem] justify-center">
+                <PowerGaugeCluster
+                  power={powerValue}
+                  boosting={!!hud?.boosting}
+                  autoThrottle={showAutoThrottle}
+                  compact
+                  showNitro={false}
+                />
+              </div>
+              </>
             ) : (
               <>
             <div className="race-glass race-panel-in w-[9.6rem] overflow-hidden rounded-xl sm:w-[11.25rem]">
@@ -1821,46 +1836,62 @@ export function App() {
         )}
       </div>
 
-      {/* Top-right: leaderboard */}
+      {/* Top-right: leaderboard. Mobile is a slim strip — rank
+          number + name only, no title, colour dot or lap — so it
+          never eats the track view. Desktop keeps the full card. */}
       {!menuOpen && (
         <div className="pt-safe pointer-events-none absolute top-0 right-0 z-10 p-2.5 sm:p-3">
-          <div className="race-glass race-panel-in w-[6.6rem] overflow-hidden rounded-xl sm:w-40">
-            <div className="flex items-center justify-between gap-2 border-b border-white/9 px-1.5 py-1 sm:px-2 sm:py-1.5">
-              <p className="flex shrink-0 items-center gap-1 text-[11px] font-black tracking-wide whitespace-nowrap sm:gap-1.5 sm:text-[12px]">
-                <Icon name="trophy" className="h-3.5 w-3.5 text-[#ffc93c]" />
-                排行榜
-              </p>
-              <span className="hidden min-w-0 flex-1 truncate rounded-full bg-white/8 px-2 py-0.5 text-right text-[10px] font-bold text-white/58 sm:block">
-                {roomLabel} · {hud?.humanCount ?? 1} 人
-              </span>
-            </div>
-            <ol className="space-y-0.5 p-1 sm:p-1.5">
+          <div
+            className={`race-glass race-panel-in overflow-hidden rounded-xl ${
+              isTouch ? "w-[5.2rem]" : "w-[6.6rem] sm:w-40"
+            }`}
+          >
+            {!isTouch && (
+              <div className="flex items-center justify-between gap-2 border-b border-white/9 px-1.5 py-1 sm:px-2 sm:py-1.5">
+                <p className="flex shrink-0 items-center gap-1 text-[11px] font-black tracking-wide whitespace-nowrap sm:gap-1.5 sm:text-[12px]">
+                  <Icon name="trophy" className="h-3.5 w-3.5 text-[#ffc93c]" />
+                  排行榜
+                </p>
+                <span className="hidden min-w-0 flex-1 truncate rounded-full bg-white/8 px-2 py-0.5 text-right text-[10px] font-bold text-white/58 sm:block">
+                  {roomLabel} · {hud?.humanCount ?? 1} 人
+                </span>
+              </div>
+            )}
+            <ol className={isTouch ? "space-y-px p-1" : "space-y-0.5 p-1 sm:p-1.5"}>
               {visibleRacers.map(({ racer: r, rank }) => (
                 <li
                   key={r.id}
-                  className={`flex min-h-[19px] items-center gap-1 rounded-md px-1 py-0 text-[10px] leading-tight transition-colors duration-150 sm:min-h-[22px] sm:px-1.5 sm:text-[11px] ${
+                  className={`flex items-center rounded-md leading-tight transition-colors duration-150 ${
+                    isTouch
+                      ? "min-h-[17px] gap-1 px-0.5 py-0 text-[10px]"
+                      : "min-h-[19px] gap-1 px-1 py-0 text-[10px] sm:min-h-[22px] sm:px-1.5 sm:text-[11px]"
+                  } ${
                     r.isSelf
                       ? "border border-[#ffc93c]/42 bg-gradient-to-r from-[#ffc93c]/24 to-[#ff5a2a]/14 font-black text-[#fff3c4] shadow-[0_6px_18px_rgba(255,160,40,0.16)]"
                       : "border border-transparent text-white/82"
                   }`}
                 >
-                  <RankBadge rank={rank} />
-                  <span
-                    className="h-2 w-2 shrink-0 rounded-full border border-white/45 shadow-[0_0_0_2px_rgba(255,255,255,0.08)]"
-                    style={{ backgroundColor: r.color }}
-                  />
+                  <RankBadge rank={rank} mini={isTouch} />
+                  {!isTouch && (
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full border border-white/45 shadow-[0_0_0_2px_rgba(255,255,255,0.08)]"
+                      style={{ backgroundColor: r.color }}
+                    />
+                  )}
                   <span className="min-w-0 flex-1 truncate">
                     {r.name}
-                    {r.isSelf ? <span className="ml-1 text-[9px] text-[#ffc93c]">你</span> : null}
-                    {r.isAI ? <span className="ml-1 hidden rounded bg-white/10 px-1 py-px text-[8px] font-bold text-white/48 sm:inline">AI</span> : null}
+                    {!isTouch && r.isSelf ? <span className="ml-1 text-[9px] text-[#ffc93c]">你</span> : null}
+                    {!isTouch && r.isAI ? <span className="ml-1 hidden rounded bg-white/10 px-1 py-px text-[8px] font-bold text-white/48 sm:inline">AI</span> : null}
                   </span>
-                  <span className="race-num shrink-0 font-mono text-[10px] font-bold text-white/58">
-                    {r.finished ? `✓完赛 ${formatMs(r.finishMs)}` : `L${r.lap}`}
-                  </span>
+                  {!isTouch && (
+                    <span className="race-num shrink-0 font-mono text-[10px] font-bold text-white/58">
+                      {r.finished ? `✓完赛 ${formatMs(r.finishMs)}` : `L${r.lap}`}
+                    </span>
+                  )}
                 </li>
               ))}
             </ol>
-            {racers.length > visibleRacers.length && (
+            {!isTouch && racers.length > visibleRacers.length && (
               <p className="border-t border-white/8 px-2 py-1 text-center text-[10px] font-bold text-white/42">
                 共 {racers.length} 位车手
               </p>
@@ -1869,23 +1900,17 @@ export function App() {
         </div>
       )}
 
-      {/* Bottom-right: power output + nitro needle gauges, separate
-          from the left cockpit. On touch devices the cluster floats
-          above the right-thumb steering pair (pointer-events-none, so
-          it can never swallow a steering finger) and shrinks so it
-          stays clear of the emoji column above it. */}
-      {!menuOpen && (
-        <div
-          className={`pointer-events-none absolute right-2.5 z-10 sm:right-3 ${
-            isTouch ? "bottom-safe-offset-24" : "bottom-safe-offset-3"
-          }`}
-        >
+      {/* Bottom-right: power output + nitro needle gauges, desktop
+          only. On mobile the power dial lives in the top-left
+          corner under the minimap and there is no nitro dial. */}
+      {!menuOpen && !isTouch && (
+        <div className="pointer-events-none absolute right-2.5 bottom-safe-offset-3 z-10 sm:right-3">
           <div className="origin-bottom-right max-lg:landscape:scale-[0.74]">
             <PowerGaugeCluster
               power={powerValue}
               boosting={!!hud?.boosting}
               autoThrottle={showAutoThrottle}
-              compact={isTouch}
+              compact={false}
             />
           </div>
         </div>
@@ -2566,7 +2591,7 @@ export function App() {
                   </p>
                   <p className="mt-0.5 truncate text-[10px] leading-tight font-semibold text-white/48">
                     {autoThrottle
-                      ? "免按油门，右手大方向键转向，左手氮气刹车"
+                      ? "免按油门，右手大方向键转向，左手氮气后退"
                       : "显示油门按钮，按住才前进"}
                   </p>
                 </div>
@@ -3124,9 +3149,9 @@ export function App() {
                   <>
                     <HelpRow keys={["AUTO"]} text="自动油门，GO 后全油门，不用按油门；MANUAL 为手动油门" />
                     <HelpRow keys={["◀", "▶"]} text="右下方向键转向" />
-                    <HelpRow keys={["氮气"]} text="左下按钮，按住加速；漂移在它左边，刹车在漂移上方" />
+                    <HelpRow keys={["氮气"]} text="左下按钮，按住加速；漂移在它左边，后退在漂移上方" />
                     <HelpRow keys={["漂移", "◀ ▶"]} text="按住漂移加方向甩尾过弯，地上留黑色胎痕，全房间都看得见" />
-                    <HelpRow keys={["刹车"]} text="按住减速，停稳继续按倒车，松开自动加速" />
+                    <HelpRow keys={["后退"]} text="按住先减速，停稳后倒车，松开自动加速" />
                     <HelpRow keys={["跳"]} text="跳跃" />
                     <HelpRow keys={["顶部按钮"]} text="暂停、复原、视角、全屏都在屏幕顶部" />
                     <HelpRow keys={["拖拽"]} text="转动视角；横屏视野更宽" />
@@ -3134,7 +3159,7 @@ export function App() {
                 ) : (
                   <>
                     <HelpRow keys={["◀", "▶"]} text="右下大方向键转向，可与油门同时按住" />
-                    <HelpRow keys={["油门", "刹车"]} text="前进、刹车与倒车" />
+                    <HelpRow keys={["油门", "后退"]} text="前进与后退（后退先减速，停稳后倒车）" />
                     <HelpRow keys={["氮气"]} text="按住并同时踩油门加速" />
                     <HelpRow keys={["漂移", "◀ ▶"]} text="按住漂移加方向甩尾过弯，地上留黑色胎痕，全房间都看得见" />
                     <HelpRow keys={["跳"]} text="跳跃" />
@@ -3546,7 +3571,16 @@ const LobbyRow = memo(function LobbyRow({
   );
 });
 
-function RankBadge({ rank, large = false }: { rank: number; large?: boolean }) {
+function RankBadge({
+  rank,
+  large = false,
+  mini = false,
+}: {
+  rank: number;
+  large?: boolean;
+  /** Mobile leaderboard strip: smaller number chip. */
+  mini?: boolean;
+}) {
   const tone =
     rank === 1
       ? "border-[#ffe08a]/70 bg-gradient-to-b from-[#ffe08a] to-[#f5a623] text-[#4a2c04] shadow-[0_5px_14px_rgba(245,166,35,0.34)]"
@@ -3557,8 +3591,12 @@ function RankBadge({ rank, large = false }: { rank: number; large?: boolean }) {
           : "border-white/12 bg-white/8 text-white/58";
   return (
     <span
-      className={`race-num flex shrink-0 items-center justify-center rounded-lg border font-mono font-black ${tone} ${
-        large ? "h-5 w-5 text-[11px]" : "h-[18px] w-[18px] text-[9px]"
+      className={`race-num flex shrink-0 items-center justify-center border font-mono font-black ${tone} ${
+        large
+          ? "h-5 w-5 rounded-lg text-[11px]"
+          : mini
+            ? "h-4 w-4 rounded text-[9px]"
+            : "h-[18px] w-[18px] rounded-lg text-[9px]"
       }`}
     >
       {rank}
@@ -3754,28 +3792,35 @@ function GaugeDial({
 }
 
 /**
- * Bottom-right instrument cluster, separate from the left cockpit:
- * big power-output dial + smaller nitro dial. Nitro has no tank in
- * this game (hold to boost), so its needle swings to full while
- * firing and rests at zero otherwise — the swing, flow dashes and
- * pulse ring are the release animation.
+ * Instrument cluster: big power-output dial + smaller nitro dial.
+ * Desktop shows both at the bottom-right; mobile shows the power
+ * dial alone in the top-left corner (showNitro=false). Nitro has
+ * no tank in this game (hold to boost), so its needle swings to
+ * full while firing and rests at zero otherwise — the swing, flow
+ * dashes and pulse ring are the release animation.
  */
 function PowerGaugeCluster({
   power,
   boosting,
   autoThrottle,
   compact,
+  showNitro = true,
 }: {
   power: number;
   boosting: boolean;
   autoThrottle: boolean;
   compact: boolean;
+  showNitro?: boolean;
 }) {
   const pct = Math.round(power * 100);
   return (
     <div
       role="img"
-      aria-label={`动力输出 ${pct}%，氮气${boosting ? "释放中" : "待命"}，${autoThrottle ? "AUTO" : "MANUAL"}`}
+      aria-label={
+        showNitro
+          ? `动力输出 ${pct}%，氮气${boosting ? "释放中" : "待命"}，${autoThrottle ? "AUTO" : "MANUAL"}`
+          : `动力输出 ${pct}%，${autoThrottle ? "AUTO" : "MANUAL"}`
+      }
       className="race-panel-in transition-[filter] duration-300"
       style={
         boosting
@@ -3796,18 +3841,20 @@ function PowerGaugeCluster({
           showNumbers
           className={compact ? "block h-[4.75rem] w-[4.75rem]" : "block h-32 w-32 sm:h-36 sm:w-36"}
         />
-        <GaugeDial
-          value={boosting ? 0.96 : 0}
-          label="氮气"
-          centerText={boosting ? "释放中" : "待命"}
-          centerTone={boosting ? "#b8f135" : "rgba(255,255,255,0.55)"}
-          gradientId="race-gauge-nitro"
-          stops={["#2ec4b6", "#b8f135", "#ffc93c"]}
-          flowing={boosting}
-          needleClassName="race-gauge-needle-nitro"
-          showNumbers={false}
-          className={compact ? "block h-14 w-14" : "block h-[5.5rem] w-[5.5rem] sm:h-24 sm:w-24"}
-        />
+        {showNitro && (
+          <GaugeDial
+            value={boosting ? 0.96 : 0}
+            label="氮气"
+            centerText={boosting ? "释放中" : "待命"}
+            centerTone={boosting ? "#b8f135" : "rgba(255,255,255,0.55)"}
+            gradientId="race-gauge-nitro"
+            stops={["#2ec4b6", "#b8f135", "#ffc93c"]}
+            flowing={boosting}
+            needleClassName="race-gauge-needle-nitro"
+            showNumbers={false}
+            className={compact ? "block h-14 w-14" : "block h-[5.5rem] w-[5.5rem] sm:h-24 sm:w-24"}
+          />
+        )}
       </div>
     </div>
   );
@@ -4241,8 +4288,8 @@ function TouchControls({
     } ${extra}`;
 
   // Mobile layout: every operation button is the SAME size.
-  // Left thumb cluster is a 2x2 grid — jump + brake on top,
-  // drift + nitro below (drift and brake swapped from the old
+  // Left thumb cluster is a 2x2 grid — jump + reverse on top,
+  // drift + nitro below (drift and reverse swapped from the old
   // layout, so drift sits beside nitro for cornering). Manual
   // mode adds a nitro button up top and the throttle pedal
   // beside drift. Right thumb steers on two equal circles.
@@ -4258,7 +4305,10 @@ function TouchControls({
     }`;
 
   return (
-    <div ref={rootRef} className="race-touch-control pb-safe pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-end justify-between gap-2 p-2.5 sm:p-3">
+    // Bottom padding lifts the thumb clusters clear of the screen's
+    // bottom edge (and the shell/browser bar under it) instead of
+    // sitting flush against it.
+    <div ref={rootRef} className="race-touch-control pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-end justify-between gap-2 px-2.5 pt-2.5 pb-safe-offset-6 sm:px-3">
       <div
         className={`race-touch-control pointer-events-auto grid gap-2 landscape:flex landscape:items-end ${
           autoThrottle ? "grid-cols-2" : "grid-cols-3"
@@ -4281,15 +4331,15 @@ function TouchControls({
         </button>
         <button
           type="button"
-          aria-label="刹车倒车"
+          aria-label="后退"
           aria-pressed={!!pressed.down}
           data-control="down"
           data-pressed={pressed.down ? "true" : undefined}
           className={`${btn("down")} ${btnSize} flex-col rounded-full backdrop-blur-md`}
           {...hold("down")}
         >
-          <span className="text-base leading-none">刹车</span>
-          <span className="mt-1 text-[8px] font-black tracking-widest opacity-55">BRAKE</span>
+          <span className="text-base leading-none">后退</span>
+          <span className="mt-1 text-[8px] font-black tracking-widest opacity-55">REVERSE</span>
         </button>
         {!autoThrottle && (
           <button

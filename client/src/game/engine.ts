@@ -1023,6 +1023,14 @@ export class Game {
     this.practiceStartAt = performance.now();
     this.distanceM = 0;
     this.topSpeedKmh = 0;
+    // Practice drives with the same chase camera as a race. Marking
+    // userDrove is what keeps the camera out of the idle 360° orbit
+    // branch (phase stays "idle" in practice, and auto-throttle
+    // never presses up/down to set it) — without this the orbit
+    // camera circled the car for the whole practice session.
+    this.userDrove = true;
+    this.camYawOffset = 0;
+    this.camPitchOffset = 0;
     // Starting practice from the parked grid: same direct cut behind
     // the car as a race start (from the finish panel the camera is
     // already there, so the snap is invisible).
