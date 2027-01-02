@@ -1890,7 +1890,9 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
   addTrim(roofLen * 0.62, 0.045, s.width - 0.66, (roofFront + roofRear) / 2, s.roofY + 0.055, 0, 0x16222c);
   for (const side of [-1, 1]) {
     const flankZ = side * (s.width / 2 - 0.015);
-    if (!isSimon) {
+    // BYD Han: no black side skirt — between its long wheelbase tires
+    // the dark bar read as a connecting rod linking the wheels.
+    if (!isSimon && carId !== "han") {
       addTrim(s.wheelbase - s.wheelR * 2.2, 0.15, 0.07, 0, s.clearance + 0.04, flankZ, dark); // side skirt, between the wheels only
     }
     // Clean flank: no waistline strip, door cuts, handles, window
@@ -2230,9 +2232,13 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
   for (const side of [-1, 1]) {
     const z = side * (s.width / 2 - 0.12);
     const innerZ = z - side * 0.2;
-    addStatic(0.13, 0.09, 0.46, 0.02, -0.1, innerZ, 0x2c333a); // lower arm
-    addStatic(0.11, 0.07, 0.42, 0.0, s.wheelR * 0.42, innerZ, 0x2c333a); // upper arm
-    addStatic(0.52, 0.05, 0.06, -0.3, 0.02, innerZ, 0x454e57); // tie rod
+    // BYD Han: no exposed black suspension linkage beside the tires
+    // (arms / tie rod / shock below) — clean wheel faces only.
+    if (carId !== "han") {
+      addStatic(0.13, 0.09, 0.46, 0.02, -0.1, innerZ, 0x2c333a); // lower arm
+      addStatic(0.11, 0.07, 0.42, 0.0, s.wheelR * 0.42, innerZ, 0x2c333a); // upper arm
+      addStatic(0.52, 0.05, 0.06, -0.3, 0.02, innerZ, 0x454e57); // tie rod
+    }
     addStatic(0.17, 0.22, 0.2, -s.wheelR * 0.44, s.wheelR * 0.2, z, 0xc93a2e); // caliper, behind the spokes
     addStatic(0.05, 0.36, tireWidth + 0.06, -s.wheelR - 0.1, -s.wheelR * 0.32, z, 0x1c2126); // mudflap
     if (isSimon) {
@@ -2245,13 +2251,15 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
       }
       addStatic(0.44, 0.09, 0.1, 0, strutTop - 0.18, innerZ + side * 0.04, 0x454e57); // cross brace
     }
-    const shock = new THREE.CylinderGeometry(0.045, 0.045, s.wheelR * 1.25, 8);
-    shock.applyMatrix4(new THREE.Matrix4().makeRotationX(side * 0.42));
-    shock.translate(-0.14, s.wheelR * 0.48, innerZ);
-    staticParts.push(paintGeo(shock, isOffroad ? 0xd8542e : 0x3a4046));
-    const spring = new THREE.TorusGeometry(0.085, 0.028, 6, 12).rotateX(Math.PI / 2);
-    spring.translate(-0.14, s.wheelR * 0.62, innerZ - side * 0.05);
-    staticParts.push(paintGeo(spring, 0x59636c));
+    if (carId !== "han") {
+      const shock = new THREE.CylinderGeometry(0.045, 0.045, s.wheelR * 1.25, 8);
+      shock.applyMatrix4(new THREE.Matrix4().makeRotationX(side * 0.42));
+      shock.translate(-0.14, s.wheelR * 0.48, innerZ);
+      staticParts.push(paintGeo(shock, isOffroad ? 0xd8542e : 0x3a4046));
+      const spring = new THREE.TorusGeometry(0.085, 0.028, 6, 12).rotateX(Math.PI / 2);
+      spring.translate(-0.14, s.wheelR * 0.62, innerZ - side * 0.05);
+      staticParts.push(paintGeo(spring, 0x59636c));
+    }
   }
   const wheelStaticPair = mergeParts(staticParts);
 
