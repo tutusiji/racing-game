@@ -1454,14 +1454,27 @@ export function App() {
                   {step === "lobby" ? roomLabel : spec.name}
                 </span>
               </div>
-              <p className="race-num mt-2 hidden font-mono text-[10px] sm:block leading-relaxed break-words text-white/42">
-                {hud?.mode === "2d"
-                  ? `2D 兜底 · ${hud.fps} FPS`
-                  : `${hud?.fps ?? 0} FPS · ${hud?.drawCalls ?? 0} DC · ${((hud?.triangles ?? 0) / 1000).toFixed(0)}k 面`}
-                {hud?.mode === "3d"
-                  ? ` · ${hud.backend === "webgpu" ? "WebGPU" : "WebGL"} · ${hud.physics === "rapier" ? "Rapier物理" : "手写物理"} · 画质${QUALITY_TIERS[hud.quality].label} ${hud.pixelRatio}x · MSAA${hud.msaa ? "开" : "关"}${hud.shadowMap > 0 ? ` · 阴影${hud.shadowMap}` : ""}`
-                  : ""}
-              </p>
+              <div className="mt-2 hidden sm:block">
+                <StatusStatGrid hud={hud} />
+                {hud?.mode === "3d" && (
+                  <p className="race-num mt-1.5 text-[11px] leading-relaxed font-bold break-words">
+                    <span className="text-[#e2ccff]">
+                      {hud.backend === "webgpu" ? "WebGPU" : "WebGL"}
+                    </span>
+                    <span className="text-white/40"> · </span>
+                    <span className="text-[#a5ecff]">
+                      {hud.physics === "rapier" ? "Rapier物理" : "手写物理"}
+                    </span>
+                    <span className="text-white/40"> · </span>
+                    <span className="text-[#ffd3a3]">
+                      画质{QUALITY_TIERS[hud.quality].label}
+                    </span>
+                    <span className="text-white/78">
+                      {` · ${hud.pixelRatio}x · MSAA${hud.msaa ? "开" : "关"}${hud.shadowMap > 0 ? ` · 阴影${hud.shadowMap}` : ""}`}
+                    </span>
+                  </p>
+                )}
+              </div>
             </div>
           </div>
         ) : (
@@ -1555,35 +1568,17 @@ export function App() {
               </div>
             </div>
 
-            {/* Status strip: its own panel under the cockpit. */}
-            <div className="race-glass race-panel-in w-[9.6rem] rounded-xl px-2.5 py-1.5 sm:w-max sm:min-w-[11.25rem]">
-              <div className="race-num flex items-center justify-between gap-1.5 font-mono text-[9px] leading-relaxed text-white/55 sm:text-[10px]">
-                <span className="truncate">
-                  {hud?.mode === "2d" ? (
-                    `2D · ${hud.fps} FPS`
-                  ) : (
-                    <>
-                      {hud?.fps ?? 0} FPS
-                      <span className="hidden sm:inline">
-                        {" "}· {hud?.drawCalls ?? 0} DC · {((hud?.triangles ?? 0) / 1000).toFixed(0)}k面
-                      </span>
-                    </>
-                  )}
-                </span>
-                <span className="inline-flex shrink-0 items-center gap-1">
-                  <span className={`h-1.5 w-1.5 rounded-full ${connectionTone} ${syncActive ? "race-pulse-dot" : ""}`} />
-                  {netStatus === "connected" && syncActive
-                    ? `已连接 · ${hud?.humanCount ?? 1} 人 · ${netChannel === "wt" ? "WT" : "WS"}${syncDelayLabel}`
-                    : connectionLabel}
-                </span>
-              </div>
-              {hud?.mode === "3d" && (
-                <p className="race-num mt-0.5 hidden font-mono text-[10px] leading-relaxed whitespace-nowrap text-white/42 sm:block">
-                  {hud.backend === "webgpu" ? "WebGPU" : "WebGL"} · {hud.physics === "rapier" ? "Rapier物理" : "手写物理"} · 画质{QUALITY_TIERS[hud.quality].label} · {hud.pixelRatio}x · MSAA{hud.msaa ? "开" : "关"}
-                  {hud.shadowMap > 0 ? ` · 阴影${hud.shadowMap}` : ""}
-                </p>
-              )}
-            </div>
+            {/* Status card: square panel under the cockpit, bright data. */}
+            <StatusCard
+              hud={hud}
+              tone={connectionTone}
+              pulse={syncActive}
+              connectionText={
+                netStatus === "connected" && syncActive
+                  ? `已连接 · ${hud?.humanCount ?? 1} 人 · ${netChannel === "wt" ? "WT" : "WS"}${syncDelayLabel}`
+                  : connectionLabel
+              }
+            />
           </>
         )}
       </div>
@@ -2838,7 +2833,7 @@ export function App() {
 
       {/* Help */}
       {helpOpen && (
-        <div className="race-sheet race-panel-in absolute top-2.5 left-2.5 z-40 max-h-[76dvh] w-[min(88vw,17rem)] touch-pan-y overflow-y-auto overscroll-contain rounded-[1.1rem] text-[12px] leading-relaxed sm:top-3 sm:left-3">
+        <div className="race-sheet race-panel-in absolute top-2.5 left-2.5 z-40 max-h-[76dvh] w-[min(92vw,20rem)] touch-pan-y overflow-y-auto overscroll-contain rounded-[1.1rem] text-[12px] leading-relaxed sm:top-3 sm:left-3">
           <div className="race-checker h-1 opacity-90" />
           <div className="p-3">
             <div className="flex items-center justify-between gap-3">
@@ -3055,6 +3050,109 @@ function Icon({ name, className = "h-5 w-5" }: { name: IconName; className?: str
     >
       {paths[name]}
     </svg>
+  );
+}
+
+/** Bright stat cells for the status card: big saturated values on the
+    deep-navy sheet so FPS / draw calls / triangles read at a glance
+    instead of the old dim 9px mono strip. */
+function StatusStatGrid({ hud }: { hud: HudState | null }) {
+  const cells: Array<{ value: string; label: string; color: string }> =
+    hud?.mode === "2d"
+      ? [
+          { value: "2D", label: "兜底渲染", color: "text-[#ffc93c]" },
+          { value: String(hud.fps), label: "FPS", color: "text-[#b8f135]" },
+          { value: "—", label: "三角面", color: "text-[#45ddff]" },
+        ]
+      : [
+          { value: String(hud?.fps ?? 0), label: "FPS", color: "text-[#b8f135]" },
+          { value: String(hud?.drawCalls ?? 0), label: "DC", color: "text-[#45ddff]" },
+          {
+            value: `${((hud?.triangles ?? 0) / 1000).toFixed(0)}k`,
+            label: "三角面",
+            color: "text-[#ffc93c]",
+          },
+        ];
+  return (
+    <div className="race-num grid grid-cols-3 gap-1">
+      {cells.map((cell) => (
+        <div
+          key={cell.label}
+          className="rounded-md border border-white/8 bg-black/28 px-1 py-1 text-center"
+        >
+          <p className={`truncate font-mono text-[14px] leading-none font-black sm:text-[15px] ${cell.color}`}>
+            {cell.value}
+          </p>
+          <p className="mt-1 text-[9px] leading-none font-bold tracking-wider text-white/55">
+            {cell.label}
+          </p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Square status card under the cockpit: connection line, bright
+    performance numbers, and backend/physics/quality chips. Detail
+    chips hide on short (landscape phone) screens so the card never
+    pushes into the driving controls. */
+function StatusCard({
+  hud,
+  connectionText,
+  tone,
+  pulse,
+}: {
+  hud: HudState | null;
+  connectionText: string;
+  tone: string;
+  pulse: boolean;
+}) {
+  const chips: Array<{ text: string; color: string }> =
+    hud?.mode === "3d"
+      ? [
+          {
+            text: hud.backend === "webgpu" ? "WebGPU" : "WebGL",
+            color: "border-[#c9a7ff]/40 bg-[#c9a7ff]/16 text-[#e2ccff]",
+          },
+          {
+            text: hud.physics === "rapier" ? "Rapier物理" : "手写物理",
+            color: "border-[#45ddff]/40 bg-[#45ddff]/14 text-[#a5ecff]",
+          },
+          {
+            text: `画质${QUALITY_TIERS[hud.quality].label}`,
+            color: "border-[#ff9f43]/42 bg-[#ff9f43]/16 text-[#ffd3a3]",
+          },
+          {
+            text: `${hud.pixelRatio}x · MSAA${hud.msaa ? "开" : "关"}${hud.shadowMap > 0 ? ` · 阴影${hud.shadowMap}` : ""}`,
+            color: "border-white/18 bg-white/9 text-white/88",
+          },
+        ]
+      : [];
+  return (
+    <div className="race-sheet race-panel-in w-[9.6rem] overflow-hidden rounded-xl sm:w-[11.25rem]">
+      <div className="race-checker h-1 opacity-90" />
+      <div className="p-2 sm:p-2.5">
+        <p className="mb-1.5 flex items-center gap-1.5 text-[11px] leading-tight font-black text-white">
+          <span
+            className={`h-2 w-2 shrink-0 rounded-full ${tone} ${pulse ? "race-pulse-dot" : ""}`}
+          />
+          <span className="min-w-0 truncate">{connectionText}</span>
+        </p>
+        <StatusStatGrid hud={hud} />
+        {chips.length > 0 && (
+          <div className="mt-1.5 flex flex-wrap gap-1 [@media(max-height:500px)]:hidden">
+            {chips.map((chip) => (
+              <span
+                key={chip.text}
+                className={`rounded-md border px-1.5 py-0.5 text-[10px] leading-tight font-black whitespace-nowrap ${chip.color}`}
+              >
+                {chip.text}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -3281,15 +3379,15 @@ function CarSilhouette({ carId, className }: { carId: CarId; className?: string 
 
 function HelpRow({ keys, text }: { keys: string[]; text: string }) {
   return (
-    <li className="flex items-center gap-2 rounded-lg border border-white/7 bg-white/[0.045] px-2 py-1.5">
-      <span className="flex min-w-[4.2rem] shrink-0 flex-wrap gap-1">
+    <li className="flex items-center gap-2.5 rounded-lg border border-white/7 bg-white/[0.045] px-2.5 py-2">
+      <span className="flex w-[8.75rem] shrink-0 flex-wrap gap-1">
         {keys.map((key) => (
-          <span key={key} className="race-keycap">
+          <span key={key} className="race-keycap race-keycap-lg">
             {key}
           </span>
         ))}
       </span>
-      <span className="min-w-0 font-semibold text-white/76">{text}</span>
+      <span className="min-w-0 text-[13px] leading-snug font-semibold text-white/76">{text}</span>
     </li>
   );
 }

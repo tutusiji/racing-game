@@ -153,13 +153,26 @@ export class RapierPhysics {
         .setAngularDamping(0.8)
         .setCcdEnabled(true),
     );
+    // Chassis box bottom sits at -0.22 relative to the body origin.
+    // It used to reach -0.48, which is exactly ground level once the
+    // suspension compresses hard (cornering roll + downforce at
+    // speed squeeze the 0.32 rest length to ~0.07, dropping the body
+    // origin to ~0.48 above the road): the box bottom then scraped
+    // the road trimesh, and on mountain bends — where the ribbon
+    // facets twist with the grade — a facet edge caught the box and
+    // killed the car's speed in one step. That was the "invisible
+    // wall" mid-road. At -0.22 the bottom keeps ~0.19m clearance
+    // even fully compressed, while still overlapping the guardrail
+    // beam (top ~0.96 above the road) and every prop. Density is
+    // raised to keep the chassis mass (and so engine/brake/downforce
+    // tuning) unchanged after shrinking the box height.
     this.world.createCollider(
-      R.ColliderDesc.cuboid(1.75, 0.32, 0.85)
-        .setDensity(100)
+      R.ColliderDesc.cuboid(1.75, 0.26, 0.85)
+        .setDensity(123)
         .setFriction(0.5)
         .setRestitution(0.12)
         .setCollisionGroups(SELF_GROUPS)
-        .setTranslation(0, -0.16, 0),
+        .setTranslation(0, 0.04, 0),
       this.chassis,
     );
     this.vehicle = this.world.createVehicleController(this.chassis);
