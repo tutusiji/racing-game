@@ -3347,7 +3347,6 @@ function gaugeArc(cx: number, cy: number, r: number, startDeg: number, endDeg: n
 function GaugeDial({
   value,
   label,
-  subLabel,
   centerText,
   centerTone,
   gradientId,
@@ -3359,7 +3358,6 @@ function GaugeDial({
 }: {
   value: number;
   label: string;
-  subLabel: string;
   centerText: string;
   centerTone: string;
   gradientId: string;
@@ -3370,25 +3368,52 @@ function GaugeDial({
   className: string;
 }) {
   const cx = 60;
-  const cy = 62;
+  const cy = 60;
   const r = 46;
   const arcLen = r * ((240 * Math.PI) / 180);
   const v = Math.min(1, Math.max(0, value));
   const needleDeg = -120 + v * 240;
   return (
-    <svg viewBox="0 0 120 120" className={className} aria-hidden="true">
+    <svg
+      viewBox="0 0 120 120"
+      className={className}
+      aria-hidden="true"
+      style={{ filter: "drop-shadow(0 6px 14px rgba(3,12,19,0.38))" }}
+    >
       <defs>
         <linearGradient id={gradientId} x1="0%" y1="100%" x2="100%" y2="0%">
           <stop offset="0%" stopColor={stops[0]} />
           <stop offset="55%" stopColor={stops[1]} />
           <stop offset="100%" stopColor={stops[2]} />
         </linearGradient>
+        <radialGradient id={`${gradientId}-face`} cx="50%" cy="38%" r="72%">
+          <stop offset="0%" stopColor="rgba(28,44,60,0.88)" />
+          <stop offset="70%" stopColor="rgba(12,22,34,0.86)" />
+          <stop offset="100%" stopColor="rgba(7,15,24,0.9)" />
+        </radialGradient>
       </defs>
+      {/* Circular dial face — the dials float on their own, no panel. */}
+      <circle
+        cx={cx}
+        cy={cy}
+        r={57}
+        fill={`url(#${gradientId}-face)`}
+        stroke="rgba(255,255,255,0.22)"
+        strokeWidth="1.2"
+      />
+      <circle
+        cx={cx}
+        cy={cy}
+        r={53.5}
+        fill="none"
+        stroke="rgba(255,255,255,0.07)"
+        strokeWidth="1"
+      />
       {flowing && (
         <circle
           cx={cx}
           cy={cy}
-          r={54}
+          r={58.6}
           fill="none"
           stroke="#b8f135"
           strokeWidth="1.6"
@@ -3476,14 +3501,11 @@ function GaugeDial({
       <circle cx={cx} cy={cy} r="6.5" fill="#0c1b28" stroke="rgba(255,255,255,0.55)" strokeWidth="1.6" />
       <circle cx={cx} cy={cy} r="2.4" fill={stops[1]} />
       {/* Readout under the hub */}
-      <text x={cx} y={89} textAnchor="middle" fontSize="17" fontWeight="900" fill={centerTone} className="race-num">
+      <text x={cx} y={87} textAnchor="middle" fontSize="17" fontWeight="900" fill={centerTone} className="race-num">
         {centerText}
       </text>
-      <text x={cx} y={102} textAnchor="middle" fontSize="10" fontWeight="900" letterSpacing="2" fill="rgba(255,255,255,0.82)">
+      <text x={cx} y={101} textAnchor="middle" fontSize={label.length > 4 ? 8.5 : 10} fontWeight="900" letterSpacing="1.5" fill="rgba(255,255,255,0.82)">
         {label}
-      </text>
-      <text x={cx} y={112} textAnchor="middle" fontSize="6.5" fontWeight="800" letterSpacing="2.4" fill="rgba(255,255,255,0.4)">
-        {subLabel}
       </text>
     </svg>
   );
@@ -3512,16 +3534,17 @@ function PowerGaugeCluster({
     <div
       role="img"
       aria-label={`动力输出 ${pct}%，氮气${boosting ? "释放中" : "待命"}${autoThrottle ? "，自动油门开" : ""}`}
-      className={`race-sheet race-panel-in relative overflow-hidden rounded-[1.25rem] px-2 pt-2.5 pb-1.5 transition-shadow duration-300 ${
-        boosting ? "shadow-[0_0_34px_rgba(184,241,53,0.4)]" : ""
-      }`}
+      className="race-panel-in transition-[filter] duration-300"
+      style={
+        boosting
+          ? { filter: "drop-shadow(0 0 18px rgba(184,241,53,0.45))" }
+          : undefined
+      }
     >
-      <div className="race-checker absolute inset-x-0 top-0 h-1 opacity-80" />
-      <div className="flex items-end gap-1">
+      <div className="flex items-end gap-1.5">
         <GaugeDial
           value={power}
-          label="动力输出"
-          subLabel={autoThrottle ? "AUTO THROTTLE" : "OUTPUT"}
+          label={autoThrottle ? "动力·自动油门" : "动力输出"}
           centerText={`${pct}%`}
           centerTone={boosting ? "#d8ff8a" : "#ffffff"}
           gradientId="race-gauge-power"
@@ -3534,7 +3557,6 @@ function PowerGaugeCluster({
         <GaugeDial
           value={boosting ? 0.96 : 0}
           label="氮气"
-          subLabel="N₂O NITRO"
           centerText={boosting ? "释放中" : "待命"}
           centerTone={boosting ? "#b8f135" : "rgba(255,255,255,0.55)"}
           gradientId="race-gauge-nitro"
