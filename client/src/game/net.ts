@@ -173,10 +173,11 @@ const WT_MAX_CONSECUTIVE_FAILURES = 5;
 const WT_SEND_INTERVAL_MS = 1000 / 60;
 const WS_SEND_INTERVAL_MS = 1000 / 50;
 
-/** Car identity on the wire (WT carIdx + WS car name) comes from the
- *  single WIRE_CARS table in cars.ts — do not redefine the order here.
- *  A second copy of the table is how WT and WS viewers ended up
- *  rendering different cars for the same player. */
+/** Car identity on the wire (WT carIdx + WS car name) comes from each
+ *  car's wireIndex/wireName in the JSON vehicle config, surfaced as
+ *  WIRE_CARS in cars.ts — do not redefine the order here. A second
+ *  copy of the table is how WT and WS viewers ended up rendering
+ *  different cars for the same player. */
 
 // Minimal WebTransport surface (not in the ES2022 DOM lib yet).
 interface WtDatagramWriter {

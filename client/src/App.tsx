@@ -25,7 +25,16 @@ import {
 } from "./game/engine";
 import { RaceNet, type MapId, type NetChannel, type NetPlayer, type NetStatus } from "./game/net";
 import { OBSTACLES, elevationAt, formatMs, trackAtFor, trackGeometryFor } from "./game/track";
-import { CARS, carById, resolveCarId, type CarId } from "./game/cars";
+import {
+  CARS,
+  applyCarCatalog,
+  carById,
+  isCarId,
+  onCarCatalogChange,
+  resolveCarId,
+  type CarId,
+} from "./game/cars";
+import { api } from "./api";
 import { MultiTouchTracker, type TouchSourceKind } from "./game/touchInput";
 
 const FIELDS = actionFields<typeof Actions>();
@@ -648,6 +657,9 @@ export function App() {
   });
   const [roomCode, setRoomCode] = useState(() => loadSaved("race-room") ?? "public");
   const [carId, setCarId] = useState<CarId>(() => initialCarPick().carId);
+  // Bumps when the SQLite vehicle catalog replaces the bundled
+  // defaults, so the garage re-renders from the live CARS array.
+  const [, setCatalogTick] = useState(0);
   const [color, setColor] = useState(() => initialCarPick().color);
   // Screen + independent panels: home (main interface, not in a room),
   // lobby (in a room, waiting), race. The garage （选车） and room
@@ -790,6 +802,35 @@ export function App() {
       gameRef.current = null;
     };
   }, [showToast]);
+
+  // Vehicle catalog: the bundled cars.json defaults render first;
+  // then the SQLite-backed catalog (listCars) replaces them if the
+  // editor saved anything server-side. On the public site there is
+  // no actions endpoint — the fetch fails quietly and the bundled
+  // defaults stay, which is exactly the pre-editor behavior.
+  useEffect(() => {
+    const off = onCarCatalogChange(() => {
+      setCatalogTick((t) => t + 1);
+      gameRef.current?.refreshSelfCar();
+      // The saved pick may have been deleted from the catalog.
+      if (!isCarId(identityRef.current.carId)) {
+        const first = CARS[0]!;
+        setCarId(first.id);
+        setColor(first.colors[0]!.hex);
+      }
+    });
+    let cancelled = false;
+    api
+      .listCars({})
+      .then((res) => {
+        if (!cancelled) applyCarCatalog(res.cars.map((entry) => entry.config));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      off();
+    };
+  }, []);
 
   // Auto-throttle: apply to the engine + persist the garage toggle.
   // Declared after game creation so the mount run reaches the engine.

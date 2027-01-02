@@ -696,6 +696,20 @@ export class Game {
     }
   }
 
+  /** Rebuild the player's own car visual in place — used when the
+   *  server vehicle catalog lands after startup (SQLite config may
+   *  differ from the bundled defaults the preview was built with). */
+  refreshSelfCar(): void {
+    if (!this.scene || !this.selfVisual) return;
+    this.scene.remove(this.selfVisual.group);
+    this.selfVisual.dispose();
+    this.selfVisual = createCar(this.selfColor, this.selfCarId);
+    this.selfVisual.shadow.visible = !this.shadowMapOn;
+    this.selfVisual.setName(this.selfName, this.selfColor);
+    this.selfVisual.setNameVisible(false);
+    this.scene.add(this.selfVisual.group);
+  }
+
   get map(): MapId {
     return this.mapId;
   }

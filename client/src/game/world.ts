@@ -25,7 +25,14 @@ import {
   track,
   type MapId,
 } from "./track";
-import { CARS, carById, resolveCarId, type CarId } from "./cars";
+import {
+  CARS,
+  carById,
+  carCatalogRevision,
+  resolveCarId,
+  type CarId,
+  type WheelPattern,
+} from "./cars";
 import { evictCachedModel, loadModelBytes } from "./modelCache";
 import type { Prop, PropField, PropKind } from "./props";
 
@@ -1542,51 +1549,10 @@ export interface CarVisual {
   dispose: () => void;
 }
 
-interface ShapeParams {
-  length: number;
-  width: number;
-  clearance: number;
-  bodyTop: number;
-  hoodY: number;
-  noseDrop: number;
-  cabinFront: number;
-  cabinRear: number;
-  roofY: number;
-  rearGlass: number;
-  roofRails: boolean;
-  offroad?: boolean;
-  pickup?: boolean;
-  wheelR: number;
-  wheelbase: number;
-  nameY: number;
-  /** Exhaust/flame height override (the Simon GLB tail sits high). */
-  exhaustY?: number;
-}
-
-const SHAPES: Record<CarId, ShapeParams> = {
-  // Simon GLB dimensions only (shadow / name plate / exhaust placement);
-  // the model itself is the GLB, never a procedural build.
-  simon: { length: 3.55, width: 1.94, clearance: 0.74, bodyTop: 1.34, hoodY: 1.28, noseDrop: 0.1, cabinFront: 0.62, cabinRear: -0.95, roofY: 1.98, rearGlass: 0.3, roofRails: false, wheelR: 0.53, wheelbase: 2.35, nameY: 3.05, exhaustY: 1.62 },
-  // 方程豹豹5: boxy hard-core off-roader, high clearance, big tires.
-  fangchengbao: { length: 4.05, width: 1.95, clearance: 0.36, bodyTop: 1.1, hoodY: 1.06, noseDrop: 0.04, cabinFront: 0.92, cabinRear: -1.62, roofY: 1.74, rearGlass: 0.12, roofRails: true, offroad: true, wheelR: 0.52, wheelbase: 2.65, nameY: 2.6 },
-  // BYD 海豹: sleek fastback sedan at normal ride height.
-  seal: { length: 4.05, width: 1.96, clearance: 0.2, bodyTop: 0.86, hoodY: 0.82, noseDrop: 0.3, cabinFront: 0.68, cabinRear: -1.35, roofY: 1.36, rearGlass: 0.95, roofRails: false, wheelR: 0.44, wheelbase: 2.62, nameY: 2.15 },
-  // BYD 汉: longest + most formal three-box sedan, long hood, short deck.
-  han: { length: 4.3, width: 1.86, clearance: 0.2, bodyTop: 0.9, hoodY: 0.88, noseDrop: 0.14, cabinFront: 0.95, cabinRear: -1.15, roofY: 1.46, rearGlass: 0.42, roofRails: false, wheelR: 0.43, wheelbase: 2.85, nameY: 2.3 },
-  // BYD 秦PLUS: shortest + narrowest, upright cabin-forward family car.
-  qinplus: { length: 3.72, width: 1.68, clearance: 0.21, bodyTop: 0.88, hoodY: 0.82, noseDrop: 0.18, cabinFront: 0.85, cabinRear: -0.92, roofY: 1.47, rearGlass: 0.38, roofRails: false, wheelR: 0.39, wheelbase: 2.42, nameY: 2.3 },
-  // BYD 宋PLUS: tall mid-size SUV, near-vertical tail, roof rails.
-  songplus: { length: 3.94, width: 1.88, clearance: 0.26, bodyTop: 1.05, hoodY: 1.01, noseDrop: 0.13, cabinFront: 0.95, cabinRear: -1.58, roofY: 1.63, rearGlass: 0.18, roofRails: true, wheelR: 0.46, wheelbase: 2.55, nameY: 2.45 },
-  // BYD 元PLUS: compact crossover SUV.
-  yuanplus: { length: 3.65, width: 1.8, clearance: 0.24, bodyTop: 1.0, hoodY: 0.96, noseDrop: 0.14, cabinFront: 0.9, cabinRear: -1.38, roofY: 1.55, rearGlass: 0.3, roofRails: true, wheelR: 0.44, wheelbase: 2.35, nameY: 2.38 },
-  // BYD 海鸥: short two-box hatchback, tall for its length.
-  seagull: { length: 3.1, width: 1.66, clearance: 0.2, bodyTop: 0.9, hoodY: 0.84, noseDrop: 0.18, cabinFront: 0.7, cabinRear: -1.18, roofY: 1.46, rearGlass: 0.22, roofRails: false, wheelR: 0.39, wheelbase: 2.0, nameY: 2.3 },
-  // 仰望U9: low, wide electric supercar — the only car with a rear wing.
-  // 方程豹鲨鱼 SHARK: boxy double-cab pickup, open cargo bed behind
-  // the cab, high clearance and big tires like the Leopard 5.
-  shark: { length: 4.45, width: 2.0, clearance: 0.34, bodyTop: 1.12, hoodY: 1.08, noseDrop: 0.05, cabinFront: 0.85, cabinRear: -0.55, roofY: 1.78, rearGlass: 0.14, roofRails: true, pickup: true, wheelR: 0.52, wheelbase: 2.9, nameY: 2.65 },
-  yangwangu9: { length: 4.2, width: 2.02, clearance: 0.16, bodyTop: 0.82, hoodY: 0.78, noseDrop: 0.28, cabinFront: 0.72, cabinRear: -1.05, roofY: 1.26, rearGlass: 0.72, roofRails: false, wheelR: 0.45, wheelbase: 2.78, nameY: 2.2 },
-};
+// Per-car shape parameters (length/width/cabin/wheel...) live in the
+// JSON vehicle config (server/src/cars.json, editable via SQLite) —
+// carById(carId).shape. Only the bespoke trim kits below stay code,
+// selected by config body.trimKit.
 
 function extrudedProfile(
   points: Array<[number, number]>,
@@ -1651,7 +1617,7 @@ interface ProceduralGeos {
   wheelStaticPair: THREE.BufferGeometry;
 }
 
-const proceduralCache = new Map<CarId, ProceduralGeos>();
+const proceduralCache = new Map<string, ProceduralGeos>();
 
 /** Sculpt an extruded profile: taper the flanks toward the top and ends so
  *  the body reads as a lofted shell, not a slab. Flat shading keeps facets. */
@@ -1676,21 +1642,24 @@ function taperFlanks(
 }
 
 function proceduralGeos(carId: CarId): ProceduralGeos {
-  const cached = proceduralCache.get(carId);
+  const cacheKey = `${carId}@${carCatalogRevision()}`;
+  const cached = proceduralCache.get(cacheKey);
   if (cached) return cached;
-  const s = SHAPES[carId];
+  const spec = carById(carId);
+  const s = spec.shape;
+  const kit = spec.body.trimKit;
   const tail = -s.length / 2;
   const nose = s.length / 2;
-  const isOffroad = !!s.offroad;
-  const isPickup = !!s.pickup;
+  const isOffroad = s.offroad;
+  const isPickup = s.pickup;
   const isChunky = isOffroad || isPickup;
-  const isSimon = carId === "simon";
-  // 比亚迪汉 + 秦PLUS + 仰望U9 are convertibles: no roof panel, no glass
-  // cabin — just a raked windshield over an open cockpit
-  // (seats/dashboard in trim, sized from each car's cabin parameters).
-  const isConvertible = carId === "han" || carId === "qinplus" || carId === "yangwangu9";
-  const isSuv = isChunky || carId === "songplus" || carId === "yuanplus";
-  const isSeagull = carId === "seagull";
+  const isSimon = kit === "simon";
+  // Convertibles （比亚迪汉 / 秦PLUS / 仰望U9 in the default catalog):
+  // no roof panel, no glass cabin — just a raked windshield over an
+  // open cockpit (seats/dashboard in trim, sized from cabin params).
+  const isConvertible = spec.body.convertible;
+  const isSuv = isChunky || spec.body.suv;
+  const isSeagull = spec.body.hatchback;
 
   // Body: spline-curved side profile (rounded tail, flowing deck and
   // hood arc, rolled nose) extruded across the width with a generous
@@ -1783,7 +1752,7 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
   }
   // Shark-fin antenna (the U9 keeps a clean roof; the convertibles
   // have no roof to mount one on).
-  if (carId !== "yangwangu9" && !isConvertible) {
+  if (kit !== "yangwangu9" && !isConvertible) {
     const fin = new THREE.ConeGeometry(0.09, 0.24, 4);
     fin.scale(1.8, 1, 0.5);
     fin.translate(roofRear + 0.22, s.roofY + 0.14, 0);
@@ -1928,7 +1897,7 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
     const flankZ = side * (s.width / 2 - 0.015);
     // BYD Han: no black side skirt — between its long wheelbase tires
     // the dark bar read as a connecting rod linking the wheels.
-    if (!isSimon && carId !== "han") {
+    if (!isSimon && kit !== "han") {
       addTrim(s.wheelbase - s.wheelR * 2.2, 0.15, 0.07, 0, s.clearance + 0.04, flankZ, dark); // side skirt, between the wheels only
     }
     // Clean flank: no waistline strip, door cuts, handles, window
@@ -1956,7 +1925,7 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
     }
   }
   // ---- Per-model face identity (real BYD design cues) --------------------
-  if (carId === "seal") {
+  if (kit === "seal") {
     // Ocean-X teardrop headlights sweeping back over wide fenders,
     // closed EV nose, full-width tail bar over a finned diffuser.
     for (const side of [-1, 1]) {
@@ -1970,7 +1939,7 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
     for (let i = -2; i <= 2; i++) {
       addTrim(0.36, 0.18, 0.04, tail + 0.18, 0.14, i * 0.28, dark, 0.25);
     }
-  } else if (carId === "han") {
+  } else if (kit === "han") {
     // Dragon-face chrome brow + tall vertical-slat grille, formal
     // trunk deck with chrome edge and a thick full-width tail bar.
     addCapsuleBar(s.width * 0.84, 0.055, nose - 0.04, s.hoodY - 0.07, 0, chrome);
@@ -1981,7 +1950,7 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
     addTrim(0.72, 0.07, s.width * 0.8, tail + 0.38, s.bodyTop + 0.03, 0, chrome);
     addCapsuleBar(s.width * 0.86, 0.07, tail + 0.01, s.bodyTop - 0.14, 0, 0xff2e2e);
     addCapsuleBar(s.width * 0.86, 0.035, tail + 0.02, s.bodyTop - 0.27, 0, chrome);
-  } else if (carId === "qinplus") {
+  } else if (kit === "qinplus") {
     // Dragon Face: oversized framed grille dominating the narrow nose,
     // headlights fused into its top corners, upright short tail.
     addTrim(0.08, 0.52, s.width * 0.74, nose - 0.05, s.clearance + 0.4, 0, 0x232a31);
@@ -1995,11 +1964,11 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
     // Short upright trunk: chrome strip + compact tail bar.
     addTrim(0.4, 0.06, s.width * 0.72, tail + 0.22, s.bodyTop + 0.02, 0, chrome);
     addCapsuleBar(s.width * 0.74, 0.055, tail + 0.01, s.bodyTop - 0.15, 0, 0xff2e2e);
-  } else if (carId === "songplus") {
+  } else if (kit === "songplus") {
     // Plump SUV: silver skid plate, chunkier light signature.
     addTrim(0.12, 0.22, s.width * 0.7, nose - 0.1, s.clearance + 0.14, 0, 0xb9c2ca);
     addCapsuleBar(s.width * 0.78, 0.06, tail + 0.01, s.bodyTop - 0.12, 0, 0xff2e2e);
-  } else if (carId === "yuanplus") {
+  } else if (kit === "yuanplus") {
     // Crossover cladding: thick arch trim.
     for (const side of [-1, 1]) {
       for (const wx of [s.wheelbase / 2, -s.wheelbase / 2]) {
@@ -2008,7 +1977,7 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
         trimParts.push(paintGeo(clad, 0x2c333a));
       }
     }
-  } else if (carId === "seagull") {
+  } else if (kit === "seagull") {
     // Cute two-box: big round lamps, smile intake.
     for (const side of [-1, 1]) {
       addEllipsoid(0.1, 0.13, 0.16, nose - 0.12, s.hoodY - 0.12, side * s.width * 0.32, 0xeaf7ff);
@@ -2052,7 +2021,7 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
       addTrim(0.14, 0.54, seatW, cushionX - 0.3, s.bodyTop + 0.18, side * seatZ, seat, 0.22);
       addTrim(0.12, 0.17, seatW * 0.62, cushionX - 0.4, s.bodyTop + 0.46, side * seatZ, seat, 0.22);
     }
-    if (carId === "yangwangu9") {
+    if (kit === "yangwangu9") {
       // Two-seat supercar: no rear bench — a vented engine deck fills
       // the space behind the seats, under the wing.
       addTrim(0.9, 0.08, s.width - 0.72, cockpitRear + 0.42, s.bodyTop + 0.04, 0, 0x14181d);
@@ -2078,7 +2047,7 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
     );
     trimParts.push(paintGeo(wheel, dark));
   }
-  if (carId === "yangwangu9") {
+  if (kit === "yangwangu9") {
     // 仰望U9 signature kit (from the reference photos): sharp C-shaped
     // LED headlights wrapping the front corners, deep side intakes,
     // carbon splitter/diffuser, and the big
@@ -2292,7 +2261,7 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
       yangwangu9: { count: 5, twin: false, width: 0.2 },
       shark: { count: 6, twin: false, width: 0.26 },
     };
-    const specW = spokeSpec[carId] ?? spokeSpec.simon!;
+    const specW = (kit ? spokeSpec[kit] : undefined) ?? spokeSpec.simon!;
     if (specW.aero) {
       const aeroDisc = new THREE.CylinderGeometry(s.wheelR * 0.62, s.wheelR * 0.62, 0.05, 24).rotateX(Math.PI / 2);
       aeroDisc.translate(0, 0, z + side * (tireWidth / 2 - 0.03));
@@ -2303,7 +2272,7 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
         const spoke = new THREE.BoxGeometry(s.wheelR * 1.1, s.wheelR * specW.width, 0.12);
         spoke.translate(s.wheelR * 0.28, 0, 0);
         spoke.applyMatrix4(
-          new THREE.Matrix4().makeRotationZ((i / specW.count) * Math.PI * 2 + off + (carId === "yuanplus" ? 0.35 : 0)),
+          new THREE.Matrix4().makeRotationZ((i / specW.count) * Math.PI * 2 + off + (kit === "yuanplus" ? 0.35 : 0)),
         );
         spoke.translate(0, 0, z + side * (tireWidth / 2));
         wheelParts.push(paintGeo(spoke, isOffroad ? 0x6b5a43 : 0xe8edf2));
@@ -2333,7 +2302,7 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
     const innerZ = z - side * 0.2;
     // BYD Han: no exposed black suspension linkage beside the tires
     // (arms / tie rod / shock below) — clean wheel faces only.
-    if (carId !== "han") {
+    if (kit !== "han") {
       addStatic(0.13, 0.09, 0.46, 0.02, -0.1, innerZ, 0x2c333a); // lower arm
       addStatic(0.11, 0.07, 0.42, 0.0, s.wheelR * 0.42, innerZ, 0x2c333a); // upper arm
       addStatic(0.52, 0.05, 0.06, -0.3, 0.02, innerZ, 0x454e57); // tie rod
@@ -2350,7 +2319,7 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
       }
       addStatic(0.44, 0.09, 0.1, 0, strutTop - 0.18, innerZ + side * 0.04, 0x454e57); // cross brace
     }
-    if (carId !== "han") {
+    if (kit !== "han") {
       const shock = new THREE.CylinderGeometry(0.045, 0.045, s.wheelR * 1.25, 8);
       shock.applyMatrix4(new THREE.Matrix4().makeRotationX(side * 0.42));
       shock.translate(-0.14, s.wheelR * 0.48, innerZ);
@@ -2363,7 +2332,7 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
   const wheelStaticPair = mergeParts(staticParts);
 
   const geos = { body, cabin, trim, wheelPair, wheelStaticPair };
-  proceduralCache.set(carId, geos);
+  proceduralCache.set(cacheKey, geos);
   return geos;
 }
 
@@ -2374,30 +2343,8 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
 // ten faces: sharingan tomoe, rinnegan rings, pentagram, swirl vortex,
 // honeycomb, blade spokes, snowflake, taiji, gear, shark teeth.
 
-type WheelPattern =
-  | "pentagram"
-  | "gear"
-  | "swirl"
-  | "taiji"
-  | "rinnegan"
-  | "honeycomb"
-  | "blade"
-  | "snowflake"
-  | "sharingan"
-  | "sharkfin";
-
-const WHEEL_PATTERN: Record<CarId, WheelPattern> = {
-  simon: "pentagram",
-  fangchengbao: "gear",
-  seal: "swirl",
-  han: "taiji",
-  qinplus: "rinnegan",
-  songplus: "honeycomb",
-  yuanplus: "blade",
-  seagull: "snowflake",
-  yangwangu9: "sharingan",
-  shark: "sharkfin",
-};
+// Which pattern a car wears is config (wheelPattern in cars.json);
+// the drawing code below is the shared pattern library.
 
 function drawWheelPattern(g: CanvasRenderingContext2D, pattern: WheelPattern): void {
   const C = 128;
@@ -2644,32 +2591,35 @@ function drawWheelPattern(g: CanvasRenderingContext2D, pattern: WheelPattern): v
   ring(113, 3, "rgba(255,255,255,0.35)");
 }
 
-const wheelPatternMats = new Map<CarId, THREE.MeshStandardMaterial>();
+const wheelPatternMats = new Map<string, THREE.MeshStandardMaterial>();
 
 function wheelPatternMaterial(carId: CarId): THREE.MeshStandardMaterial {
-  let mat = wheelPatternMats.get(carId);
+  const cacheKey = `${carId}@${carCatalogRevision()}`;
+  let mat = wheelPatternMats.get(cacheKey);
   if (mat) return mat;
   const canvas = document.createElement("canvas");
   canvas.width = 256;
   canvas.height = 256;
-  drawWheelPattern(canvas.getContext("2d")!, WHEEL_PATTERN[carId]);
+  drawWheelPattern(canvas.getContext("2d")!, carById(carId).wheelPattern);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = maxAnisotropy;
   mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.32, metalness: 0.25 });
-  wheelPatternMats.set(carId, mat);
+  wheelPatternMats.set(cacheKey, mat);
   return mat;
 }
 
-const wheelPatternGeos = new Map<CarId, THREE.BufferGeometry>();
+const wheelPatternGeos = new Map<string, THREE.BufferGeometry>();
 
 /** Pattern discs for both wheels of one axle, in wheel-pair space (hub at
     origin), sitting just outside the spoke faces. */
 function wheelPatternPairGeo(carId: CarId): THREE.BufferGeometry {
-  let geo = wheelPatternGeos.get(carId);
+  const cacheKey = `${carId}@${carCatalogRevision()}`;
+  let geo = wheelPatternGeos.get(cacheKey);
   if (geo) return geo;
-  const s = SHAPES[carId];
-  const tireWidth = s.offroad || carId === "simon" ? 0.44 : 0.34;
+  const spec = carById(carId);
+  const s = spec.shape;
+  const tireWidth = s.offroad || spec.body.trimKit === "simon" ? 0.44 : 0.34;
   const discs: THREE.BufferGeometry[] = [];
   for (const side of [-1, 1]) {
     const d = new THREE.CircleGeometry(s.wheelR * 0.66, 36);
@@ -2678,13 +2628,13 @@ function wheelPatternPairGeo(carId: CarId): THREE.BufferGeometry {
     discs.push(d);
   }
   geo = mergeParts(discs);
-  wheelPatternGeos.set(carId, geo);
+  wheelPatternGeos.set(cacheKey, geo);
   return geo;
 }
 
 // ---- Simon GLB templates -----------------------------------------------------------
 
-const simonTemplates = new Map<CarId, Promise<THREE.Group>>();
+const simonTemplates = new Map<string, Promise<THREE.Group>>();
 
 function prepGeo(geo: THREE.BufferGeometry, matrix: THREE.Matrix4): THREE.BufferGeometry {
   const g = geo.clone();
@@ -2863,9 +2813,10 @@ function buildSimonTemplate(root: THREE.Object3D, targetLength: number, carId: C
 }
 
 function loadSimonTemplate(carId: CarId): Promise<THREE.Group> {
-  let pending = simonTemplates.get(carId);
+  const spec = carById(carId);
+  const cacheKey = `${carId}@${spec.glb ?? ""}`;
+  let pending = simonTemplates.get(cacheKey);
   if (!pending) {
-    const spec = carById(carId);
     const url = spec.glb!;
     // Bytes come through the IndexedDB model cache (conditional
     // revalidation on every load, so a replaced model file reaches
@@ -2890,8 +2841,8 @@ function loadSimonTemplate(carId: CarId): Promise<THREE.Group> {
       }
     })();
     // A failed load may succeed later (network back); don't cache rejection.
-    pending.catch(() => simonTemplates.delete(carId));
-    simonTemplates.set(carId, pending);
+    pending.catch(() => simonTemplates.delete(cacheKey));
+    simonTemplates.set(cacheKey, pending);
   }
   return pending;
 }
@@ -2901,7 +2852,9 @@ function loadSimonTemplate(carId: CarId): Promise<THREE.Group> {
     on the network after the player picks it. With the IndexedDB cache
     warm this is a 304 revalidation plus a local read. */
 export function preloadSimonCar(): void {
-  void loadSimonTemplate("simon").catch(() => undefined);
+  for (const spec of CARS) {
+    if (spec.glb) void loadSimonTemplate(spec.id).catch(() => undefined);
+  }
 }
 
 /** Warm every car model up front: the Simon GLB via the IndexedDB
@@ -2943,7 +2896,7 @@ const FLAME_PARTICLES = 28;
 export function createCar(colorHex: string, rawCarId: CarId = "seal"): CarVisual {
   const carId = resolveCarId(rawCarId, "seal");
   const spec = carById(carId);
-  const shape = SHAPES[carId];
+  const shape = spec.shape;
   const group = new THREE.Group();
   const body = new THREE.Group();
   group.add(body);
@@ -3018,7 +2971,7 @@ export function createCar(colorHex: string, rawCarId: CarId = "seal"): CarVisual
     const patternMat = wheelPatternMaterial(carId);
     frontWheels.add(new THREE.Mesh(patternGeo, patternMat));
     rearWheels.add(new THREE.Mesh(patternGeo, patternMat));
-    if (carId === "fangchengbao") {
+    if (spec.body.trimKit === "fangchengbao") {
       // The tailgate spare wears the same gear face.
       const spareFace = new THREE.Mesh(
         new THREE.CircleGeometry(0.25, 32).rotateY(-Math.PI / 2),
