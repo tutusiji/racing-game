@@ -11,7 +11,6 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useSpaceViewer } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import {
@@ -235,11 +234,40 @@ function initialCarPick(): { carId: CarId; color: string } {
   return initialPick;
 }
 
-/** The account display name used to seed the nickname as 山本イツキ;
-    the player goes by 兔哥， so any 山本-related default (account name
-    or a previously saved copy of it) is mapped to 兔哥. */
-function sanitizeNickname(name: string): string {
-  return /山本|イツキ/.test(name) ? "兔哥" : name;
+/** Random Chinese nickname for a new player: a racing-flavoured head
+    plus a role tail (20 x 18 = 360 combos, all four characters).
+    The player can edit it freely in the room panel or tap the dice
+    to draw another; whatever they end up with is saved and kept. */
+const NICKNAME_HEADS = [
+  "疾风", "闪电", "烈焰", "极速", "追风", "夜行", "狂飙", "飞驰",
+  "破晓", "逐光", "雷霆", "流星", "旋风", "赤焰", "寒冰", "晨曦",
+  "星辰", "沧海", "青山", "乘风",
+] as const;
+const NICKNAME_TAILS = [
+  "车手", "骑士", "猎手", "飞侠", "浪子", "达人", "新星", "旅人",
+  "行者", "勇者", "少年", "少女", "小子", "高手", "之王", "传说",
+  "萌新", "团长",
+] as const;
+
+function randomNickname(exclude = ""): string {
+  let name = exclude;
+  while (name === exclude) {
+    const head = NICKNAME_HEADS[Math.floor(Math.random() * NICKNAME_HEADS.length)]!;
+    const tail = NICKNAME_TAILS[Math.floor(Math.random() * NICKNAME_TAILS.length)]!;
+    name = head + tail;
+  }
+  return name;
+}
+
+/** Nicknames the game itself used to seed before random names: the
+    account display name 山本イツキ， then a hardcoded 兔哥 that the
+    identity effect auto-saved for every first-time visitor. A saved
+    copy of either (without the migrated flag the identity effect now
+    writes) was never chosen by the player, so it is replaced with a
+    random name once; a player who types 兔哥 themselves afterwards
+    keeps it, because the flag is already set by then. */
+function isLegacyDefaultNickname(name: string): boolean {
+  return name === "兔哥" || /山本|イツキ/.test(name);
 }
 
 function toRemote(p: NetPlayer): RemotePlayerState {
@@ -599,11 +627,21 @@ export function App() {
   hudRef.current = hud;
   const [toast, setToast] = useState("");
   const [nickname, setNickname] = useState(() => {
-    const saved = loadSaved("race-nickname");
-    // A saved 山本イツキ (seeded from the old account name) resets to
-    // 兔哥; the identity effect below re-saves the corrected value.
-    return saved ? sanitizeNickname(saved) : "兔哥";
+    // New player (nothing saved) or a legacy auto-seeded default:
+    // draw a random Chinese nickname. A name the player actually
+    // saved is kept as-is. The identity effect below persists the
+    // result plus the migrated flag, so the draw happens once.
+    const saved = loadSaved("race-nickname")?.trim();
+    if (!saved) return randomNickname();
+    if (isLegacyDefaultNickname(saved) && loadSaved("race-nickname-migrated") !== "1") {
+      return randomNickname();
+    }
+    return saved;
   });
+  // Name shown/sent when the input is cleared mid-edit: the name this
+  // session started with, never a hardcoded default shared by everyone.
+  const fallbackNicknameRef = useRef(nickname);
+  const displayNickname = nickname.trim() || fallbackNicknameRef.current;
   const [roomInput, setRoomInput] = useState(() => {
     const saved = loadSaved("race-room");
     return saved && saved !== "public" ? saved : "";
@@ -667,7 +705,6 @@ export function App() {
     return saved != null ? saved === "1" : isTouch;
   });
   const autoThrottleActive = isTouch && autoThrottle;
-  const nicknameEdited = useRef(loadSaved("race-nickname") != null);
 
   const identityRef = useRef({ nickname, roomCode, color, carId });
   identityRef.current = { nickname, roomCode, color, carId };
@@ -689,14 +726,6 @@ export function App() {
   const startFallbackRef = useRef<number | undefined>(undefined);
   const beginRaceRef = useRef<(map?: MapId) => void>(() => {});
   const mapIdRef = useRef<MapId>(mapId);
-
-  const viewer = useSpaceViewer();
-  useEffect(() => {
-    const name = viewer?.you?.name;
-    if (name && !nicknameEdited.current) {
-      setNickname(sanitizeNickname(name).slice(0, 16));
-    }
-  }, [viewer?.you?.name]);
 
   // HUD is the source of truth for quality (auto-degrade changes it too).
   useEffect(() => {
@@ -771,11 +800,14 @@ export function App() {
     if (isTouch) save("race-auto-throttle", autoThrottle ? "1" : "0");
   }, [autoThrottle, autoThrottleActive, isTouch]);
 
-  // Keep identity applied + persisted.
+  // Keep identity applied + persisted. The migrated flag marks that
+  // any legacy seeded default has been replaced, so a 兔哥 saved from
+  // here on is one the player typed themselves and must be kept.
   useEffect(() => {
-    const name = nickname.trim() || "兔哥";
+    const name = nickname.trim() || fallbackNicknameRef.current;
     gameRef.current?.setIdentity(name, color, carId);
     save("race-nickname", name);
+    save("race-nickname-migrated", "1");
     save("race-car", carId);
     save(`race-color-${carId}`, color);
   }, [nickname, color, carId]);
@@ -965,7 +997,7 @@ export function App() {
       is in the room (RaceNet bandwidth gate). */
   const joinRoom = useCallback(() => {
     const next = roomInput.trim() || "public";
-    const name = identityRef.current.nickname.trim() || "兔哥";
+    const name = identityRef.current.nickname.trim() || fallbackNicknameRef.current;
     setMode("online");
     setRoomCode(next);
     selfIdRef.current = "";
@@ -1345,7 +1377,7 @@ export function App() {
   // is inserted at their sorted (join-order) position, not prepended,
   // so the host badge and row order stay put as snapshots arrive.
   const lobbyRoster: NetPlayer[] = useMemo(() => {
-    const selfName = nickname.trim() || "兔哥";
+    const selfName = displayNickname;
     const existing = lobbyPlayers.find((pl) => pl.id === selfId);
     if (existing) {
       if (
@@ -1368,7 +1400,7 @@ export function App() {
       x: 0, y: 0, z: 0, heading: 0, speed: 0, lap: 1, progress: 0, boosting: false, ready,
     };
     return sortRoster([...lobbyPlayers, selfEntry]);
-  }, [lobbyPlayers, selfId, nickname, color, carId, ready]);
+  }, [lobbyPlayers, selfId, displayNickname, color, carId, ready]);
 
   const isHost = netStatus !== "connected" || lobbyRoster[0]?.id === (selfId || "self");
   const notReadyCount = lobbyRoster.filter((pl) => !pl.ready).length;
@@ -1998,7 +2030,7 @@ export function App() {
                   <p className="flex items-center gap-2.5 py-2.5">
                     <Icon name="users" className="h-4 w-4 shrink-0 text-[#45ddff]" />
                     <span className="min-w-0 flex-1 truncate">
-                      {nickname.trim() || "兔哥"}
+                      {displayNickname}
                       <span className="ml-1.5 font-semibold text-white/45">
                         {mode === "local"
                           ? "本地单人"
@@ -2416,29 +2448,37 @@ export function App() {
               <div>
                 <label className="flex items-center justify-between text-[11px] font-black" htmlFor="nickname">
                   昵称
-                  <span className="text-[10px] font-semibold text-white/36">车顶显示</span>
+                  <span className="text-[10px] font-semibold text-white/36">可自己改 · 车顶显示</span>
                 </label>
-                <input
-                  id="nickname"
-                  {...FIELDS.syncPlayer.state.nickname}
-                  value={nickname}
-                  autoComplete="off"
-                  enterKeyHint="done"
-                  onChange={(e) => {
-                    nicknameEdited.current = true;
-                    setNickname(e.target.value);
-                  }}
-                  onFocus={(e) => {
-                    // Keep the field clear of the on-screen keyboard.
-                    const el = e.currentTarget;
-                    window.setTimeout(
-                      () => el.scrollIntoView({ block: "center", behavior: "smooth" }),
-                      300,
-                    );
-                  }}
-                  className="race-input mt-1 w-full rounded-lg px-2 py-1.5 text-[14px] font-bold text-white outline-none placeholder:font-semibold placeholder:text-white/32"
-                  placeholder="你的昵称"
-                />
+                <div className="mt-1 flex items-stretch gap-1.5">
+                  <input
+                    id="nickname"
+                    {...FIELDS.syncPlayer.state.nickname}
+                    value={nickname}
+                    autoComplete="off"
+                    enterKeyHint="done"
+                    onChange={(e) => setNickname(e.target.value)}
+                    onFocus={(e) => {
+                      // Keep the field clear of the on-screen keyboard.
+                      const el = e.currentTarget;
+                      window.setTimeout(
+                        () => el.scrollIntoView({ block: "center", behavior: "smooth" }),
+                        300,
+                      );
+                    }}
+                    className="race-input min-w-0 flex-1 rounded-lg px-2 py-1.5 text-[14px] font-bold text-white outline-none placeholder:font-semibold placeholder:text-white/32"
+                    placeholder="你的昵称"
+                  />
+                  <button
+                    type="button"
+                    aria-label="随机换一个昵称"
+                    title="随机换一个昵称"
+                    className="race-glass-soft race-btn flex w-9 shrink-0 items-center justify-center rounded-lg text-[#ffc93c] hover:border-[#ffc93c]/50 hover:text-[#ffd75e]"
+                    onClick={() => setNickname(randomNickname(nickname.trim()))}
+                  >
+                    <Icon name="dice" className="h-5 w-5" />
+                  </button>
+                </div>
               </div>
               <div>
                 <label className="flex items-center justify-between text-[11px] font-black" htmlFor="room-code">
@@ -2936,6 +2976,7 @@ type IconName =
   | "play"
   | "restart"
   | "exit"
+  | "dice"
   | "close";
 
 function Icon({ name, className = "h-5 w-5" }: { name: IconName; className?: string }) {
@@ -3043,6 +3084,16 @@ function Icon({ name, className = "h-5 w-5" }: { name: IconName; className?: str
         <path d="M12 3.5 22 20H2L12 3.5Z" />
         <path d="M12 9.5v5" />
         <circle cx="12" cy="17.2" r="0.7" fill="currentColor" stroke="none" />
+      </>
+    ),
+    dice: (
+      <>
+        <rect x="3.5" y="3.5" width="17" height="17" rx="4" />
+        <circle cx="8.2" cy="8.2" r="1.35" fill="currentColor" stroke="none" />
+        <circle cx="15.8" cy="8.2" r="1.35" fill="currentColor" stroke="none" />
+        <circle cx="12" cy="12" r="1.35" fill="currentColor" stroke="none" />
+        <circle cx="8.2" cy="15.8" r="1.35" fill="currentColor" stroke="none" />
+        <circle cx="15.8" cy="15.8" r="1.35" fill="currentColor" stroke="none" />
       </>
     ),
     close: <path d="m6 6 12 12M18 6 6 18" />,
