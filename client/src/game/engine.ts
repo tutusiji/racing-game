@@ -14,12 +14,16 @@ import * as THREE from "three";
 import { WebGPURenderer } from "three/webgpu";
 import {
   AI_DRIVERS,
+  GUARDRAIL_LATERAL,
+  GUARDRAIL_THICKNESS,
   OBSTACLES,
   ROAD_HALF_WIDTH,
   TOTAL_LAPS,
   angleLerp,
   elevationAt,
   groundHeightAt,
+  guardrailActiveAt,
+  guardrailSegments,
   mulberry32,
   slopeAt,
   track,
@@ -179,9 +183,49 @@ function loadQuality(): QualityTier {
   return "balanced";
 }
 
+/** A human-vs-human contact the local solver just predicted, reported
+    to the sync server over the reliable WS channel. The server
+    re-derives the impulse from these inputs (validating the pair
+    against its own room state) and broadcasts one authoritative
+    impulse to the whole room; every client then corrects its local
+    prediction to that exact impulse, so both drivers end up with the
+    identical velocity change instead of two divergent local solves.
+    Normal points from the reporter toward the other car; va is the
+    reporter's true velocity, vb the other car as seen locally. */
+export interface HitReport {
+  otherId: string;
+  nx: number;
+  nz: number;
+  vax: number;
+  vaz: number;
+  vbx: number;
+  vbz: number;
+  penetration: number;
+}
+
+/** The server's authoritative impulse for a human pair, canonical
+    order a/b by player id: car a receives (-dvx,-dvz) + yawA, car b
+    receives (+dvx,+dvz) + yawB. Broadcast to the whole room over WS
+    (reliable, ordered) — never over the WT datagram channel, which
+    stays 60Hz positions only and may drop packets. */
+export interface AuthoritativeHit {
+  /** Server hit sequence; duplicates / replays are ignored. */
+  seq: number;
+  aId: string;
+  bId: string;
+  dvx: number;
+  dvz: number;
+  yawA: number;
+  yawB: number;
+  strength: number;
+}
+
 export interface GameCallbacks {
   onHud: (hud: HudState) => void;
   onToast: (text: string) => void;
+  /** Human-human contact predicted locally; the caller forwards it
+      to the sync server (RaceNet.sendHit). Absent in local mode. */
+  onHitReport?: (report: HitReport) => void;
 }
 
 interface AiCar {
@@ -276,6 +320,27 @@ const INTERP_DELAY_MAX_MS = 100;
 /** When snapshots stall, extrapolate along the last velocity for at most
     this long (in render time), then hold and let the smoothing converge. */
 const MAX_EXTRAPOLATE_MS = 150;
+
+/** Human-hit sync: one predicted/reported impulse per pair per
+    window (the server dedupes with the same window, first report
+    wins), and only solid hits are reported — light taps stay local. */
+const HIT_COOLDOWN_MS = 280;
+const HIT_REPORT_MIN = 0.55;
+/** A prediction older than this no longer matches an authoritative
+    broadcast (the correction would double-count a stale local hit). */
+const HIT_PREDICTION_TTL_MS = 900;
+
+/** Canonical order for a human pair: numeric ids ascending (the sync
+    server issues numeric ids), string order as fallback. Both
+    clients and the server derive the same a/b from the same pair. */
+function canonicalPair(id1: string, id2: string): [string, string] {
+  const n1 = Number(id1);
+  const n2 = Number(id2);
+  if (Number.isFinite(n1) && Number.isFinite(n2)) {
+    return n1 <= n2 ? [id1, id2] : [id2, id1];
+  }
+  return id1 <= id2 ? [id1, id2] : [id2, id1];
+}
 
 const GRID_S = -8; // front human grid slot, metres before the start line
 // Grid sides: human players line up on the right of the road, AI cars in
@@ -400,6 +465,25 @@ export class Game {
   private ai: AiCar[] = [];
   private remotes = new Map<string, RemoteCar>();
   private humanCount = 1;
+  /** Own room id ("" in local mode); canonicalises human hit pairs. */
+  private selfId = "";
+  /** Human-pair hit bookkeeping, keyed by canonical "aId|bId": the
+      locally predicted impulse awaiting the server's authoritative
+      correction, plus report/apply timestamps that suppress double
+      impulses while a hit is in flight (see collide/applyHit). */
+  private hitPairs = new Map<
+    string,
+    {
+      predDvx: number;
+      predDvz: number;
+      predYawA: number;
+      predYawB: number;
+      predictedAt: number;
+      lastReportAt: number;
+      lastAuthAt: number;
+      lastAuthSeq: number;
+    }
+  >();
   /** Scratch set reused by applyRemotePlayers (runs at snapshot rate). */
   private seenScratch = new Set<string>();
   // Adaptive interpolation buffer, driven by snapshot arrival stats.
@@ -930,6 +1014,7 @@ export class Game {
     selfId: string,
     receivedAt: number = performance.now(),
   ): void {
+    this.selfId = selfId;
     // Arrival stats feed the adaptive interp delay. Gaps over 500ms
     // (join, tab switch, reconnect) say nothing about steady jitter.
     if (this.lastSnapshotAt > 0) {
@@ -1585,11 +1670,17 @@ export class Game {
         const sdt = dt / sub;
         for (let i = 0; i < sub; i++) {
           if (!held) this.stepSelf(sdt);
+          // Arcade guardrail: clamp every substep so a fast car
+          // cannot tunnel the beam between frames.
+          if (!held) this.applyGuardrail(now, false);
           this.stepAi(sdt, now, held);
         }
         if (this.mapId === "obstacle") this.stepProps(dt, now);
       }
       this.collide(now, dt);
+      // Car-car separation must not shove the self car through a
+      // rail (arcade: full clamp; Rapier: deep-penetration net).
+      this.applyGuardrail(now, !!this.rapier);
       this.updateProgress(now);
       const fwdAbs = Math.abs(this.forwardSpeed());
       this.distanceM += fwdAbs * dt;
@@ -2199,12 +2290,22 @@ export class Game {
       both noses. Positional separation moves each car half the
       penetration. AI cars take the hit in their logical speed /
       lateral velocity and stagger; remote cars through their local
-      offset spring (their own client solves the same hit from its
-      side, so both drivers feel it); the self car's share goes to
-      the Rapier chassis or the arcade velocity, whichever is live.
-      Contact shape is an oriented box per car (SAT in the XZ plane),
-      so a rear-end shove, a side swipe and a T-bone all connect at
-      the real bodywork instead of a compromise circle. */
+      offset spring; the self car's share goes to the Rapier chassis
+      or the arcade velocity, whichever is live. Contact shape is an
+      oriented box per car (SAT in the XZ plane), so a rear-end
+      shove, a side swipe and a T-bone all connect at the real
+      bodywork instead of a compromise circle.
+      Human-vs-human pairs additionally sync through the server: the
+      impulse solved here is a local prediction (applied immediately
+      so the hit feels instant), reported over the reliable WS
+      channel; the server re-derives one authoritative impulse and
+      broadcasts it to the room, and applyAuthoritativeHit corrects
+      every client to that exact impulse. Without this, each driver
+      solved the hit from their own (interpolation-delayed) view and
+      the two outcomes diverged — the struck car then got dragged
+      back by position sync, which read as "collision didn't sync".
+      WT datagrams stay 60Hz positions only; hits are low-frequency
+      must-not-drop events and belong on WS. */
   private collide(now: number, dt: number): void {
     interface Body {
       x: number;
@@ -2214,6 +2315,9 @@ export class Game {
       vz: number;
       heading: number;
       isSelf: boolean;
+      kind: "self" | "ai" | "remote";
+      /** Room player id for human cars ("" for AI / local mode). */
+      id: string;
       move: (dx: number, dz: number) => void;
       impulse: (dvx: number, dvz: number) => void;
       yaw: (dHeading: number) => void;
@@ -2230,6 +2334,8 @@ export class Game {
         vz: this.velZ,
         heading: this.heading,
         isSelf: true,
+        kind: "self",
+        id: this.selfId,
         move: (dx, dz) => {
           this.x += dx;
           this.z += dz;
@@ -2263,6 +2369,8 @@ export class Game {
         vz: sm.tz * car.speed + sm.nz * car.latVel,
         heading: car.heading,
         isSelf: false,
+        kind: "ai",
+        id: "",
         move: (dx, dz) => {
           car.s += dx * sm.tx + dz * sm.tz;
           car.lateral = clamp(car.lateral + dx * sm.nx + dz * sm.nz, -6.2, 6.2);
@@ -2294,6 +2402,8 @@ export class Game {
         vz: Math.sin(car.heading) * car.state.speed + car.offsetVelZ,
         heading: car.heading,
         isSelf: false,
+        kind: "remote",
+        id: car.state.playerId,
         move: (dx, dz) => {
           car.offsetX += dx;
           car.offsetZ += dz;
@@ -2376,6 +2486,51 @@ export class Game {
           // Normal impulse, equal masses.
           const vn = (b.vx - a.vx) * nx + (b.vz - a.vz) * nz;
           if (vn >= 0) continue;
+          // Human pair: one impulse per cooldown window. While a hit
+          // is in flight to the server (or just landed authoritatively)
+          // further local impulses for the same pair are suppressed —
+          // separation above still pushes the cars apart — so the
+          // prediction and the server correction can never stack into
+          // a double hit. A sustained shove becomes a pulse every
+          // cooldown, identical on both clients.
+          const humanPair =
+            a.kind !== "ai" && b.kind !== "ai" && a.id !== "" && b.id !== "";
+          let pairState: {
+            predDvx: number;
+            predDvz: number;
+            predYawA: number;
+            predYawB: number;
+            predictedAt: number;
+            lastReportAt: number;
+            lastAuthAt: number;
+            lastAuthSeq: number;
+          } | null = null;
+          let pairFlip = false;
+          if (humanPair) {
+            const [canonA, canonB] = canonicalPair(a.id, b.id);
+            pairFlip = a.id !== canonA;
+            const key = `${canonA}|${canonB}`;
+            pairState = this.hitPairs.get(key) ?? null;
+            if (!pairState) {
+              pairState = {
+                predDvx: 0,
+                predDvz: 0,
+                predYawA: 0,
+                predYawB: 0,
+                predictedAt: -1e9,
+                lastReportAt: -1e9,
+                lastAuthAt: -1e9,
+                lastAuthSeq: -1,
+              };
+              this.hitPairs.set(key, pairState);
+            }
+            if (
+              now - pairState.predictedAt < HIT_COOLDOWN_MS ||
+              now - pairState.lastAuthAt < HIT_COOLDOWN_MS
+            ) {
+              continue;
+            }
+          }
           const impulse = (-(1 + RESTITUTION) * vn) / 2;
           // Tangential friction: scrub a slice of the relative slide
           // so side swipes drag both cars instead of gliding past.
@@ -2385,6 +2540,11 @@ export class Game {
           const friction = clamp(-vt * 0.09, -(impulse * 0.6 + 0.3), impulse * 0.6 + 0.3);
           const dvx = impulse * nx + friction * tx;
           const dvz = impulse * nz + friction * tz;
+          // Pre-impulse velocities for the server report.
+          const vax = a.vx;
+          const vaz = a.vz;
+          const vbx = b.vx;
+          const vbz = b.vz;
           a.impulse(-dvx, -dvz);
           b.impulse(dvx, dvz);
           a.vx -= dvx;
@@ -2394,10 +2554,39 @@ export class Game {
           // Torque from the contact point offset (midpoint approx).
           const cx = (a.x + b.x) / 2;
           const cz = (a.z + b.z) / 2;
-          const torqueA = ((cx - a.x) * -dvz - (cz - a.z) * -dvx) * 0.007;
-          const torqueB = ((cx - b.x) * dvz - (cz - b.z) * dvx) * 0.007;
-          a.yaw(clamp(torqueA, -0.09, 0.09));
-          b.yaw(clamp(torqueB, -0.09, 0.09));
+          const yawA = clamp(((cx - a.x) * -dvz - (cz - a.z) * -dvx) * 0.007, -0.09, 0.09);
+          const yawB = clamp(((cx - b.x) * dvz - (cz - b.z) * dvx) * 0.007, -0.09, 0.09);
+          a.yaw(yawA);
+          b.yaw(yawB);
+          if (pairState) {
+            // Record the prediction in canonical (aId -> bId) terms
+            // so the authoritative correction is a plain delta.
+            pairState.predDvx = pairFlip ? -dvx : dvx;
+            pairState.predDvz = pairFlip ? -dvz : dvz;
+            pairState.predYawA = pairFlip ? yawB : yawA;
+            pairState.predYawB = pairFlip ? yawA : yawB;
+            pairState.predictedAt = now;
+            // Report only hits involving the self car (the other
+            // driver reports from their side; the server dedupes the
+            // pair and first report wins). Self is always body a.
+            // Light taps stay local — below the threshold the two
+            // local solves already agree closely enough, and the
+            // correction path still fixes them if the other side
+            // reports.
+            if (a.isSelf && impulse >= HIT_REPORT_MIN && this.cb.onHitReport) {
+              pairState.lastReportAt = now;
+              this.cb.onHitReport({
+                otherId: b.id,
+                nx: round3(nx),
+                nz: round3(nz),
+                vax: round2(vax),
+                vaz: round2(vaz),
+                vbx: round2(vbx),
+                vbz: round2(vbz),
+                penetration: round2(penetration),
+              });
+            }
+          }
           if (iter === 0) {
             a.hit?.(impulse);
             b.hit?.(impulse);
@@ -2418,6 +2607,167 @@ export class Game {
         );
       }
     }
+  }
+
+  /** Self car's share of an impulse, whichever physics backend is
+      live (same feed as the collide() body closures). */
+  private applySelfImpulse(dvx: number, dvz: number, yaw: number): void {
+    this.velX += dvx;
+    this.velZ += dvz;
+    if (this.rapier) {
+      this.rapier.applySelfHit(dvx, dvz, 0, 0, yaw * 7);
+    } else if (yaw !== 0) {
+      this.heading += yaw;
+    }
+    if (yaw !== 0) this.steerVis = clamp(this.steerVis + yaw * 2.2, -1, 1);
+  }
+
+  /** Apply the server's authoritative impulse for a human pair.
+      Every client in the room receives the same broadcast over WS
+      and converges to the identical total velocity change: a client
+      that already predicted the hit locally applies only the delta
+      (authoritative − predicted), a driver who had not detected it
+      yet (their view of the striker was interpolation-delayed)
+      applies the full impulse, and bystanders correct both remote
+      cars' offset springs the same way. This is what makes the two
+      drivers' outcomes identical instead of each solving from their
+      own delayed view and position sync dragging one car back. */
+  applyAuthoritativeHit(hit: AuthoritativeHit): void {
+    const now = performance.now();
+    const [canonA, canonB] = canonicalPair(hit.aId, hit.bId);
+    const key = `${canonA}|${canonB}`;
+    let state = this.hitPairs.get(key);
+    if (!state) {
+      state = {
+        predDvx: 0,
+        predDvz: 0,
+        predYawA: 0,
+        predYawB: 0,
+        predictedAt: -1e9,
+        lastReportAt: -1e9,
+        lastAuthAt: -1e9,
+        lastAuthSeq: -1,
+      };
+      this.hitPairs.set(key, state);
+    }
+    if (hit.seq >= 0 && hit.seq <= state.lastAuthSeq) return; // replay
+    state.lastAuthSeq = hit.seq;
+    const hasPrediction = now - state.predictedAt < HIT_PREDICTION_TTL_MS;
+    const deltaDvx = hit.dvx - (hasPrediction ? state.predDvx : 0);
+    const deltaDvz = hit.dvz - (hasPrediction ? state.predDvz : 0);
+    const deltaYawA = hit.yawA - (hasPrediction ? state.predYawA : 0);
+    const deltaYawB = hit.yawB - (hasPrediction ? state.predYawB : 0);
+    state.predictedAt = -1e9;
+    state.predDvx = 0;
+    state.predDvz = 0;
+    state.predYawA = 0;
+    state.predYawB = 0;
+    state.lastAuthAt = now;
+    // Bound the bookkeeping map (pairs are at most room-size², but a
+    // long session with churn should not accumulate forever).
+    if (this.hitPairs.size > 96) {
+      for (const [k, v] of this.hitPairs) {
+        if (now - v.lastAuthAt > 30000 && now - v.predictedAt > 30000) {
+          this.hitPairs.delete(k);
+        }
+      }
+    }
+    const selfInvolved = this.selfId !== "" && (hit.aId === this.selfId || hit.bId === this.selfId);
+    if (selfInvolved) {
+      if (hit.aId === this.selfId) {
+        this.applySelfImpulse(-deltaDvx, -deltaDvz, deltaYawA);
+      } else {
+        this.applySelfImpulse(deltaDvx, deltaDvz, deltaYawB);
+      }
+      // Sound/shake already fired at prediction time; only a driver
+      // who never predicted (hit arrives out of their blind spot)
+      // gets the impact feedback now.
+      if (!hasPrediction && hit.strength > 1.4 && now - this.lastThudAt > 240) {
+        this.lastThudAt = now;
+        this.thud(clamp(0.35 + hit.strength * 0.07, 0.35, 1));
+        if (!this.reducedMotion) {
+          this.shake = Math.max(
+            this.shake,
+            0.1 + Math.min(0.14, hit.strength * 0.012),
+          );
+        }
+      }
+    }
+    // Remote cars in the pair: correct their offset springs by the
+    // same delta (their true velocity change arrives via position
+    // sync; the offset is the immediate visual shove).
+    const remoteA = hit.aId === this.selfId ? undefined : this.remotes.get(hit.aId);
+    if (remoteA) {
+      remoteA.offsetVelX = clamp(remoteA.offsetVelX - deltaDvx, -16, 16);
+      remoteA.offsetVelZ = clamp(remoteA.offsetVelZ - deltaDvz, -16, 16);
+      remoteA.yawOffset = clamp(remoteA.yawOffset + deltaYawA, -0.55, 0.55);
+    }
+    const remoteB = hit.bId === this.selfId ? undefined : this.remotes.get(hit.bId);
+    if (remoteB) {
+      remoteB.offsetVelX = clamp(remoteB.offsetVelX + deltaDvx, -16, 16);
+      remoteB.offsetVelZ = clamp(remoteB.offsetVelZ + deltaDvz, -16, 16);
+      remoteB.yawOffset = clamp(remoteB.yawOffset + deltaYawB, -0.55, 0.55);
+    }
+  }
+
+  /** Guardrail clamp for the self car. The Rapier backend collides
+      with the segment cuboids directly, so there this is only a
+      safety net for deep penetration (car-car separation shoving
+      the chassis through the beam between physics steps); the
+      arcade backend has no rigid bodies, so this analytic clamp —
+      same lateral, same active sections as the visual rail — is its
+      guardrail. Only a shallow penetration band is corrected: a car
+      legitimately far from the centreline (infield, respawn) is
+      never yanked back to the rail. */
+  private applyGuardrail(now: number, safetyNetOnly: boolean): void {
+    const near = track.nearest(this.x, this.z, this.nearestIdx);
+    this.nearestIdx = near.index;
+    const lateral = near.lateral;
+    const side = lateral >= 0 ? 1 : -1;
+    if (!guardrailActiveAt(this.mapId, near.sample.s, side)) return;
+    // Airborne over the rail (jump / ramp flight) clears it.
+    if (this.y > elevationAt(near.sample.s, this.mapId) + 1.0) return;
+    // Car extent toward the rail from its heading vs the tangent.
+    const rel = this.heading - near.sample.heading;
+    const extent =
+      2.2 * Math.abs(Math.sin(rel)) + 0.95 * Math.abs(Math.cos(rel));
+    const maxLat = GUARDRAIL_LATERAL - GUARDRAIL_THICKNESS / 2 - extent;
+    const penetration = Math.abs(lateral) - maxLat;
+    if (penetration <= 0) return;
+    if (penetration > 1.4) return; // not a rail crossing; leave it
+    if (safetyNetOnly && penetration < 0.3) return; // Rapier contact owns it
+    const nx = near.sample.nx * side;
+    const nz = near.sample.nz * side;
+    const moveX = -nx * penetration;
+    const moveZ = -nz * penetration;
+    this.x += moveX;
+    this.z += moveZ;
+    // Kill the outward velocity with a small bounce, scrub the
+    // tangential slide by impact strength (a scrape, not a wall of
+    // glue: glancing contact keeps most of its speed).
+    const vn = this.velX * nx + this.velZ * nz;
+    let dvx = 0;
+    let dvz = 0;
+    if (vn > 0) {
+      const tx = -nz;
+      const tz = nx;
+      const vt = this.velX * tx + this.velZ * tz;
+      const scrub = Math.min(0.3, vn * 0.018);
+      const newVn = -vn * 0.18;
+      const newVt = vt * (1 - scrub);
+      dvx = nx * newVn + tx * newVt - this.velX;
+      dvz = nz * newVn + tz * newVt - this.velZ;
+      this.velX += dvx;
+      this.velZ += dvz;
+      if (vn > 3 && now - this.lastThudAt > 240) {
+        this.lastThudAt = now;
+        this.thud(clamp(0.3 + vn * 0.045, 0.3, 1));
+        if (!this.reducedMotion) {
+          this.shake = Math.max(this.shake, 0.08 + Math.min(0.16, vn * 0.008));
+        }
+      }
+    }
+    this.rapier?.applySelfHit(dvx, dvz, moveX, moveZ, 0);
   }
 
   private updateProgress(now: number): void {
@@ -2656,6 +3006,25 @@ export class Game {
     strokeLoop(ROAD_HALF_WIDTH - 0.35, 0.7, "#f5f1e6");
     strokeLoop(-ROAD_HALF_WIDTH + 0.35, 0.7, "#f5f1e6");
     strokeLoop(0, 0.45, "#f5f1e6", [2.2, 4.8]);
+    // Guardrails: red/cream segments at the road edge (same shared
+    // segment list as the 3D beams and both physics backends).
+    g.lineWidth = Math.max(2, 0.38 * scale);
+    g.lineCap = "round";
+    for (const seg of guardrailSegments(this.mapId)) {
+      const [ax, ay] = toScreen(seg.ax, seg.az);
+      const [bx, by] = toScreen(seg.bx, seg.bz);
+      if (
+        (ax < -40 && bx < -40) || (ax > w + 40 && bx > w + 40) ||
+        (ay < -40 && by < -40) || (ay > h + 40 && by > h + 40)
+      ) {
+        continue;
+      }
+      g.strokeStyle = seg.index % 2 === 0 ? "#e8452c" : "#f5f1e6";
+      g.beginPath();
+      g.moveTo(ax, ay);
+      g.lineTo(bx, by);
+      g.stroke();
+    }
     // Drift tire marks over the road surface.
     this.marks.draw2d(g, toScreen, scale, now);
     // Start line.

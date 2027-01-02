@@ -25,10 +25,12 @@
 
 import {
   EMBANKMENT_SHOULDER,
+  GUARDRAIL_THICKNESS,
   OBSTACLES,
   ROAD_HALF_WIDTH,
   elevationAt,
   embankmentFlare,
+  guardrailSegments,
   track,
   type MapId,
 } from "./track";
@@ -305,6 +307,46 @@ export class RapierPhysics {
         );
         this.groundBodies.push(body);
       }
+    }
+
+    // Guardrail colliders: one fixed cuboid per shared segment
+    // (track.ts), pitched with the grade exactly like the visual
+    // beams. GROUND groups, so the self chassis and knockable props
+    // hit them while kinematic AI/remote cars pass through (their
+    // own clients keep them on the road). The collider top sits a
+    // little above the upper beam so a hopping car cannot slip over
+    // the rail and off the mountain embankment; restitution stays
+    // low — a scrape and a scrub, not a pinball bounce. Chassis CCD
+    // keeps a 40m/s car from tunnelling the thin beam between steps.
+    for (const seg of guardrailSegments(map)) {
+      const dx = seg.bx - seg.ax;
+      const dz = seg.bz - seg.az;
+      const dy = seg.by - seg.ay;
+      const horiz = Math.hypot(dx, dz);
+      const len = Math.hypot(horiz, dy);
+      const yaw = -Math.atan2(dz, dx);
+      const pitch = Math.atan2(dy, horiz);
+      const q = quatMul(
+        { x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) },
+        { x: 0, y: 0, z: Math.sin(pitch / 2), w: Math.cos(pitch / 2) },
+      );
+      const body = this.world.createRigidBody(
+        R.RigidBodyDesc.fixed()
+          .setTranslation(
+            (seg.ax + seg.bx) / 2,
+            (seg.ay + seg.by) / 2 + 0.48,
+            (seg.az + seg.bz) / 2,
+          )
+          .setRotation(q),
+      );
+      this.world.createCollider(
+        R.ColliderDesc.cuboid(len / 2 + 0.05, 0.48, GUARDRAIL_THICKNESS / 2)
+          .setFriction(0.35)
+          .setRestitution(0.18)
+          .setCollisionGroups(GROUND_GROUPS),
+        body,
+      );
+      this.groundBodies.push(body);
     }
   }
 

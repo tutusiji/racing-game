@@ -12,12 +12,14 @@ import { mergeGeometries, mergeVertices } from "three/addons/utils/BufferGeometr
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import {
   EMBANKMENT_SHOULDER,
+  GUARDRAIL_THICKNESS,
   OBSTACLES,
   PALETTE,
   ROAD_HALF_WIDTH,
   elevationAt,
   embankmentFlare,
   groundHeightAt,
+  guardrailSegments,
   mulberry32,
   slopeAt,
   track,
@@ -236,8 +238,64 @@ export function buildWorld(
     root.add(arch);
   }
 
-  // ---- fences (outside of the loop) -------------------------------------------
+  // ---- guardrails -------------------------------------------------------------
+  // Red/cream beams on steel posts, built from the shared segment list
+  // (track.ts) so the visual rail, the Rapier colliders and the arcade
+  // clamp are the same geometry: mountain both sides full lap, flat
+  // maps on the outside of corners. Beams pitch with the road grade;
+  // posts stay vertical like real guardrail posts. Two beams (upper
+  // red/cream alternating per segment, lower cream) read clearly at
+  // speed against grass, dirt and the mountain embankment alike.
   {
+    const segments = guardrailSegments(map);
+    const beamGeo = new THREE.BoxGeometry(1, 0.3, GUARDRAIL_THICKNESS);
+    const beams = new THREE.InstancedMesh(beamGeo, lambert(0xffffff), segments.length * 2);
+    const postGeo = new THREE.BoxGeometry(0.16, 0.82, 0.16);
+    const posts = new THREE.InstancedMesh(postGeo, lambert(0x5b6b76), segments.length);
+    const dummy = new THREE.Object3D();
+    const red = new THREE.Color(PALETTE.tireRed);
+    const cream = new THREE.Color(PALETTE.cream);
+    segments.forEach((seg, i) => {
+      const dx = seg.bx - seg.ax;
+      const dz = seg.bz - seg.az;
+      const dy = seg.by - seg.ay;
+      const horiz = Math.hypot(dx, dz);
+      const len = Math.hypot(horiz, dy) + 0.08;
+      const heading = Math.atan2(dz, dx);
+      dummy.rotation.order = "YZX";
+      for (let r = 0; r < 2; r++) {
+        dummy.position.set(
+          (seg.ax + seg.bx) / 2,
+          (seg.ay + seg.by) / 2 + (r === 0 ? 0.64 : 0.32),
+          (seg.az + seg.bz) / 2,
+        );
+        dummy.rotation.set(0, -heading, Math.atan2(dy, horiz));
+        dummy.scale.set(len, 1, 1);
+        dummy.updateMatrix();
+        beams.setMatrixAt(i * 2 + r, dummy.matrix);
+        beams.setColorAt(
+          i * 2 + r,
+          r === 0 ? (seg.index % 2 === 0 ? red : cream) : cream,
+        );
+      }
+      dummy.position.set(seg.ax, seg.ay + 0.41, seg.az);
+      dummy.rotation.set(0, -heading, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      posts.setMatrixAt(i, dummy.matrix);
+    });
+    beams.castShadow = true;
+    beams.receiveShadow = true;
+    posts.castShadow = true;
+    posts.receiveShadow = true;
+    root.add(beams, posts);
+  }
+
+  // ---- fences (outside of the loop, flat maps only) ----------------------------
+  // Decorative wooden fence behind the guardrail. Skipped on the
+  // mountain map, where it would stand on the embankment skirt and
+  // fight the full-length guardrails for the same edge.
+  if (map !== "mountain") {
     const spacing = 5.6;
     const count = Math.floor(track.length / spacing);
     const postGeo = new THREE.BoxGeometry(0.2, 1.05, 0.2);

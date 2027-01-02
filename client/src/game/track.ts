@@ -436,6 +436,154 @@ class Track {
 
 export const track = new Track();
 
+/** Guardrails: one shared segment list drives the visual beams/posts
+    (world.ts), the Rapier fixed colliders (rapier.ts) and the arcade
+    clamp (engine.ts), so the rail the driver sees is exactly the rail
+    the car hits on every backend.
+    - mountain: both sides, full lap — the road rides an embankment up
+      to ~18m and either edge is a fall.
+    - classic / obstacle: the outside of corners only (the important
+      sections where a car actually runs wide); straights stay open
+      grass so the flat maps keep their run-off character. Runs are
+      dilated past the bend and short gaps filled, and the ends flare
+      outward so a rail end never presents a blunt wall to traffic.
+    The beam centreline sits just past the cream edge line, on the
+    flat shoulder (mountain shoulder top ends at |lateral| 7.8), so a
+    car stopped against it still has all four wheels on the road. */
+export const GUARDRAIL_LATERAL = ROAD_HALF_WIDTH + 0.55;
+/** Beam thickness; colliders and the arcade clamp use the same value. */
+export const GUARDRAIL_THICKNESS = 0.18;
+
+export interface GuardrailSegment {
+  /** +1 = left of travel, -1 = right. */
+  side: 1 | -1;
+  /** Segment index along the lap (colour alternation / run parity). */
+  index: number;
+  /** Endpoints along direction of travel; y is the road height there. */
+  ax: number;
+  ay: number;
+  az: number;
+  bx: number;
+  by: number;
+  bz: number;
+}
+
+interface GuardrailLayout {
+  segments: GuardrailSegment[];
+  step: number;
+  /** Active flag per segment index, per side (arcade clamp lookup). */
+  active: Record<string, boolean[]>;
+}
+
+const GUARDRAIL_CACHE = new Map<MapId, GuardrailLayout>();
+
+function guardrailLayout(map: MapId): GuardrailLayout {
+  const cached = GUARDRAIL_CACHE.get(map);
+  if (cached) return cached;
+  const baked = BAKED_TRACKS[map];
+  const nSeg = Math.max(24, Math.round(baked.length / 3.4));
+  const step = baked.length / nSeg;
+  const segments: GuardrailSegment[] = [];
+  const active: Record<string, boolean[]> = {};
+  for (const side of [1, -1] as const) {
+    const flags = new Array<boolean>(nSeg).fill(map === "mountain");
+    if (map !== "mountain") {
+      // Outside of a bend: the bend centre sits at p + n/turn, so the
+      // inside lateral direction is sign(turn) and the outside — where
+      // a car running wide ends up — is the opposite side. Radius
+      // under ~55m counts as a corner worth guarding.
+      for (let i = 0; i < nSeg; i++) {
+        const sm = sampleAt(baked, (i + 0.5) * step);
+        const s = sm.s;
+        // Keep the grid / gantry straight clear.
+        if (s < 45 || s > baked.length - 90) continue;
+        if (Math.abs(sm.turn) > 1 / 55 && Math.sign(sm.turn) === -side) {
+          flags[i] = true;
+        }
+      }
+      // Dilate each run ~20m past the bend (entry/exit run-wide zone),
+      // then fill short gaps so a flickering threshold never leaves a
+      // car-sized hole mid-corner.
+      const dilate = 6;
+      const grown = flags.slice();
+      for (let i = 0; i < nSeg; i++) {
+        if (!flags[i]) continue;
+        for (let k = -dilate; k <= dilate; k++) {
+          grown[(((i + k) % nSeg) + nSeg) % nSeg] = true;
+        }
+      }
+      for (let i = 0; i < nSeg; i++) flags[i] = grown[i]!;
+      let gapStart = -1;
+      for (let i = 0; i <= nSeg; i++) {
+        const on = i < nSeg && flags[i % nSeg]!;
+        if (!on && gapStart < 0) gapStart = i;
+        if (on && gapStart >= 0) {
+          if (i - gapStart <= 8) {
+            for (let k = gapStart; k < i; k++) flags[k % nSeg] = true;
+          }
+          gapStart = -1;
+        }
+      }
+      // Re-clear the grid straight after dilation/gap-fill.
+      for (let i = 0; i < nSeg; i++) {
+        const s = (i + 0.5) * step;
+        if (s < 45 || s > baked.length - 90) flags[i] = false;
+      }
+    }
+    active[String(side)] = flags;
+    // Rail points at segment boundaries; a point where a run starts
+    // or ends flares outward (flat maps) so the end deflects a car
+    // back toward the road instead of spearing it.
+    const points: Array<{ x: number; y: number; z: number }> = [];
+    for (let i = 0; i < nSeg; i++) {
+      const s = i * step;
+      const sm = sampleAt(baked, s);
+      const before = flags[(i - 1 + nSeg) % nSeg]!;
+      const after = flags[i]!;
+      const flare = before !== after ? 0.9 : 0;
+      const lateral = side * (GUARDRAIL_LATERAL + flare);
+      points.push({
+        x: sm.x + sm.nx * lateral,
+        y: elevationAt(s, map, baked.length),
+        z: sm.z + sm.nz * lateral,
+      });
+    }
+    for (let i = 0; i < nSeg; i++) {
+      if (!flags[i]) continue;
+      const a = points[i]!;
+      const b = points[(i + 1) % nSeg]!;
+      segments.push({
+        side,
+        index: i,
+        ax: a.x,
+        ay: a.y,
+        az: a.z,
+        bx: b.x,
+        by: b.y,
+        bz: b.z,
+      });
+    }
+  }
+  const layout = { segments, step, active };
+  GUARDRAIL_CACHE.set(map, layout);
+  return layout;
+}
+
+export function guardrailSegments(map: MapId): GuardrailSegment[] {
+  return guardrailLayout(map).segments;
+}
+
+/** Is there a rail on `side` at arc length s? (Arcade clamp lookup;
+    the Rapier backend collides with the segment cuboids directly.) */
+export function guardrailActiveAt(map: MapId, s: number, side: number): boolean {
+  const layout = guardrailLayout(map);
+  const flags = layout.active[String(side > 0 ? 1 : -1)];
+  if (!flags) return false;
+  const length = BAKED_TRACKS[map].length;
+  const wrapped = ((s % length) + length) % length;
+  return flags[Math.floor(wrapped / layout.step) % flags.length] ?? false;
+}
+
 /** Obstacle-course layout: solids alternate sides leaving a clear gap,
     ramps sit on straighter stretches. Nothing near the grid/start. */
 export const OBSTACLES: Obstacle[] = (() => {

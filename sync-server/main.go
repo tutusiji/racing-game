@@ -2,6 +2,9 @@
 //
 // WS:  wss://tuziki.com/race-ws?room=&name=（nginx 反代到 127.0.0.1:19840）
 // WT:  https://tuziki.com/race（UDP 443 直连，datagram 二进制 state/snapshot）
+// 通道分工：WT 只跑 60Hz 位置（不可靠、丢帧无所谓）；WS 跑可靠事件
+// （join/leave/ready/map/start/emote/horn，以及真人碰撞 hit——客户端
+// 上报、服务端算权威冲量广播，见 handleHit）。
 // WT 失败只降级 WT，不影响 WS。WT_ENABLE=0 关闭 WT。
 package main
 
@@ -81,10 +84,12 @@ func (p *Player) public() publicPlayer {
 }
 
 type Hub struct {
-	mu     sync.Mutex
-	rooms  map[string]map[int64]*Player
-	nextID int64
-	wtSeq  uint32
+	mu      sync.Mutex
+	rooms   map[string]map[int64]*Player
+	nextID  int64
+	wtSeq   uint32
+	hitSeq  int64
+	lastHit map[string]time.Time
 }
 
 func (h *Hub) roomPlayers(room string) []*Player {
@@ -110,7 +115,7 @@ func (h *Hub) broadcast(room string, msg any, exceptID int64) {
 	}
 }
 
-var hub = &Hub{rooms: map[string]map[int64]*Player{}}
+var hub = &Hub{rooms: map[string]map[int64]*Player{}, lastHit: map[string]time.Time{}}
 
 var upgrader = websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 
@@ -137,6 +142,16 @@ type inbound struct {
 	Ready    *bool    `json:"ready"`
 	Map      string   `json:"map"`
 	Flags    *uint16  `json:"flags"`
+	// hit report: other player, contact normal (reporter -> other),
+	// reporter velocity (va), other velocity as seen by reporter (vb)
+	Other *int64   `json:"other"`
+	Nx    *float64 `json:"nx"`
+	Nz    *float64 `json:"nz"`
+	Vax   *float64 `json:"vax"`
+	Vaz   *float64 `json:"vaz"`
+	Vbx   *float64 `json:"vbx"`
+	Vbz   *float64 `json:"vbz"`
+	Pen   *float64 `json:"pen"`
 }
 
 func setFinite(dst *float64, v *float64) {
@@ -156,6 +171,128 @@ func (h *Hub) isHost(roomName string, id int64) bool {
 		}
 	}
 	return true
+}
+
+// 真人碰撞同步：碰撞是低频关键事件，走 WS 可靠通道（WT 数据报只跑
+// 60Hz 位置、允许丢包，丢了碰撞两边就不同步）。客户端本地预测冲量
+// 保证手感即时，同时上报接触法线与双方速度；服务端校验配对、按与
+// 客户端相同的等质量公式算出一份权威冲量广播全房间，两个客户端
+// 把本地预测修正到这同一份冲量，结果严格一致。双方都会上报同一
+// 次碰撞，按配对 280ms 去重、先到先得（与客户端冷却一致）。
+const hitDedupeWindow = 280 * time.Millisecond
+
+func finitePtr(v *float64) (float64, bool) {
+	if v == nil || math.IsNaN(*v) || math.IsInf(*v, 0) {
+		return 0, false
+	}
+	return *v, true
+}
+
+func clampMag(x, z, max float64) (float64, float64) {
+	if m := math.Hypot(x, z); m > max && m > 0 {
+		return x / m * max, z / m * max
+	}
+	return x, z
+}
+
+func clampF(v, lo, hi float64) float64 {
+	return math.Max(lo, math.Min(hi, v))
+}
+
+func round3(v float64) float64 { return math.Round(v*1000) / 1000 }
+
+// handleHit 校验并广播一次真人碰撞的权威冲量。reporter 为上报者，
+// 法线方向为 reporter -> other；广播按 id 规范序 a<b，a 受
+// (-dvx,-dvz)+yawA，b 受 (+dvx,+dvz)+yawB。
+func (h *Hub) handleHit(roomName string, reporter *Player, m inbound) {
+	if m.Other == nil || *m.Other == reporter.ID {
+		return
+	}
+	nx, ok1 := finitePtr(m.Nx)
+	nz, ok2 := finitePtr(m.Nz)
+	vax, ok3 := finitePtr(m.Vax)
+	vaz, ok4 := finitePtr(m.Vaz)
+	vbx, ok5 := finitePtr(m.Vbx)
+	vbz, ok6 := finitePtr(m.Vbz)
+	pen, _ := finitePtr(m.Pen)
+	if !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6) {
+		return
+	}
+	if pen < 0 || pen > 3 {
+		return
+	}
+	nLen := math.Hypot(nx, nz)
+	if nLen < 0.5 || nLen > 1.5 {
+		return
+	}
+	nx, nz = nx/nLen, nz/nLen
+	vax, vaz = clampMag(vax, vaz, 70)
+	vbx, vbz = clampMag(vbx, vbz, 70)
+
+	now := time.Now()
+	h.mu.Lock()
+	room := h.rooms[roomName]
+	other := room[*m.Other]
+	if other == nil || room[reporter.ID] != reporter {
+		h.mu.Unlock()
+		return
+	}
+	// 服务端已知位置的合理性校验：真碰撞时两车中心必然接近。
+	// 放宽到 14m 容忍状态上报延迟/切后台的陈旧位置，仍能挡住
+	// 隔空伪造碰撞。
+	if math.Hypot(reporter.X-other.X, reporter.Z-other.Z) > 14 {
+		h.mu.Unlock()
+		return
+	}
+	a, b := reporter, other
+	// 规范序 a<b：上报者是 b 时翻转法线并交换速度，冲量定义不变。
+	if reporter.ID > other.ID {
+		a, b = other, reporter
+		nx, nz = -nx, -nz
+		vax, vbx = vbx, vax
+		vaz, vbz = vbz, vaz
+	}
+	key := fmt.Sprintf("%s|%d|%d", roomName, a.ID, b.ID)
+	if last, seen := h.lastHit[key]; seen && now.Sub(last) < hitDedupeWindow {
+		h.mu.Unlock()
+		return
+	}
+	// 法线相对速度：必须确实在接近，否则是伪造/已分离的接触。
+	vn := (vbx-vax)*nx + (vbz-vaz)*nz
+	if vn >= -0.4 {
+		h.mu.Unlock()
+		return
+	}
+	h.lastHit[key] = now
+	if len(h.lastHit) > 512 {
+		for k, t := range h.lastHit {
+			if now.Sub(t) > time.Minute {
+				delete(h.lastHit, k)
+			}
+		}
+	}
+	// 等质量冲量，与客户端求解器同公式（恢复系数 0.22、切向摩擦
+	// 刮擦、接触点扭矩），上限防伪造超大冲量。
+	const restitution = 0.22
+	impulse := math.Min((-(1+restitution)*vn)/2, 26)
+	tx, tz := -nz, nx
+	vt := (vbx-vax)*tx + (vbz-vaz)*tz
+	friction := clampF(-vt*0.09, -(impulse*0.6+0.3), impulse*0.6+0.3)
+	dvx := impulse*nx + friction*tx
+	dvz := impulse*nz + friction*tz
+	cx, cz := (a.X+b.X)/2, (a.Z+b.Z)/2
+	yawA := clampF(((cx-a.X)*-dvz-(cz-a.Z)*-dvx)*0.007, -0.09, 0.09)
+	yawB := clampF(((cx-b.X)*dvz-(cz-b.Z)*dvx)*0.007, -0.09, 0.09)
+	h.hitSeq++
+	seq := h.hitSeq
+	h.mu.Unlock()
+
+	h.broadcast(roomName, map[string]any{
+		"t": "hit", "seq": seq, "a": a.ID, "b": b.ID,
+		"dvx": round3(dvx), "dvz": round3(dvz),
+		"yawA": round3(yawA), "yawB": round3(yawB),
+		"strength": round3(impulse), "ts": now.UnixMilli(),
+	}, -1)
 }
 
 func handleWS(w http.ResponseWriter, r *http.Request) {
@@ -229,21 +366,25 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return
 		}
-		now := time.Now()
-		hub.mu.Lock()
-		if now.Sub(p.msgWin) > time.Second {
-			p.msgWin = now
-			p.msgCnt = 0
-		}
-		p.msgCnt++
-		over := p.msgCnt > 60
-		hub.mu.Unlock()
-		if over {
-			continue
-		}
 		var m inbound
 		if json.Unmarshal(raw, &m) != nil {
 			continue
+		}
+		// hit 不受 60/s 上限挤占：WS 兜底时 state 本身就 50Hz，
+		// 碰撞这种关键事件不能被限流吞掉；它自带配对去重限频。
+		if m.T != "hit" {
+			now := time.Now()
+			hub.mu.Lock()
+			if now.Sub(p.msgWin) > time.Second {
+				p.msgWin = now
+				p.msgCnt = 0
+			}
+			p.msgCnt++
+			over := p.msgCnt > 60
+			hub.mu.Unlock()
+			if over {
+				continue
+			}
 		}
 		switch m.T {
 		case "state":
@@ -291,6 +432,8 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 			hub.broadcast(roomName, map[string]any{"t": "start", "id": id, "ts": time.Now().UnixMilli(), "map": truncate(m.Map, 24)}, -1)
 		case "horn":
 			hub.broadcast(roomName, map[string]any{"t": "horn", "id": id}, id)
+		case "hit":
+			hub.handleHit(roomName, p, m)
 		}
 	}
 }

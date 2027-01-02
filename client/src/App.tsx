@@ -746,6 +746,10 @@ export function App() {
     const game = new Game(container, {
       onHud: setHud,
       onToast: showToast,
+      // Human-hit prediction -> server adjudication over WS. In
+      // local mode netRef has no connection and this is a no-op
+      // (there are no remote humans to hit anyway).
+      onHitReport: (report) => netRef.current?.sendHit(report),
     });
     gameRef.current = game;
     game.setIdentity(identityRef.current.nickname, identityRef.current.color, identityRef.current.carId);
@@ -887,6 +891,9 @@ export function App() {
       },
       onEmote: (id, emoji) => gameRef.current?.remoteEmote(id, emoji),
       onHorn: (id) => gameRef.current?.remoteHorn(id),
+      // Server-authoritative hit impulse: correct the local
+      // prediction so both drivers take the identical velocity change.
+      onHit: (hit) => gameRef.current?.applyAuthoritativeHit(hit),
       onChannel: setNetChannel,
       onSyncActive: setSyncActive,
       onStatus: (status, message) => {
@@ -2885,7 +2892,7 @@ export function App() {
               )}
             </ul>
             <div className="mt-2 space-y-1 rounded-xl border border-white/8 bg-black/18 p-2.5 text-[11px] leading-relaxed text-white/58">
-              <p>撞到其他车会互相弹开，草地会减速。</p>
+              <p>撞到其他车会互相弹开，真人碰撞由服务器统一结算冲量，两边效果一致；山地赛道双侧全程护栏、平地弯道外侧护栏，撞上会刮擦减速但不会掉下去，草地也会减速。</p>
               <p>画质在选车面板切换（流畅 / 均衡 / 精致），帧率持续偏低会自动降一档。渲染优先 WebGPU，浏览器不支持时自动切 WebGL，状态栏会标明当前后端。</p>
               <p>物理由 Rapier WASM 驱动（车辆悬挂、车车与障碍物刚体碰撞），该引擎让游戏包体积增加了约 4.2MB；加载失败时自动回退手写物理，状态栏会标明当前物理后端。</p>
             </div>

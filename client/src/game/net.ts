@@ -11,6 +11,18 @@
 //   to the whole room (sender included) — everyone enters the countdown
 //   together on the host-chosen map
 //   client -> {t:'emote', e} / {t:'horn'}; server forwards to others
+//   client -> {t:'hit', other, nx,nz, vax,vaz, vbx,vbz, pen}
+//             human-human contact report; server validates the pair,
+//             computes ONE authoritative impulse (equal-mass, same
+//             restitution/friction as the client solver), dedupes
+//             the pair for 280ms (both drivers report the same hit;
+//             first wins) and broadcasts to the whole room:
+//   server -> {t:'hit', seq, a, b, dvx, dvz, yawA, yawB, strength, ts}
+//             a/b canonical by player id; a takes (-dvx,-dvz)+yawA,
+//             b takes (+dvx,+dvz)+yawB. Clients correct their local
+//             prediction to this exact impulse. Hits ride WS because
+//             they are low-frequency must-not-drop events; a dropped
+//             datagram would leave the two drivers diverged.
 //   server -> {t:'error', message} then disconnects (e.g. room full)
 //
 // Position sync (60Hz) prefers WebTransport datagrams (HTTP/3 / QUIC /
@@ -73,8 +85,10 @@ export interface NetPlayer {
 }
 
 import type { MapId } from "./track";
+import type { AuthoritativeHit, HitReport } from "./engine";
 
 export type { MapId };
+export type { AuthoritativeHit, HitReport };
 export type NetStatus = "connecting" | "connected" | "reconnecting" | "error" | "closed";
 
 /** Which channel currently carries the position sync. */
@@ -98,6 +112,8 @@ export interface NetCallbacks {
   onStart: (id: string, map: MapId | null) => void;
   onEmote: (id: string, emoji: string) => void;
   onHorn: (id: string) => void;
+  /** Server-authoritative human-hit impulse (WS reliable channel). */
+  onHit: (hit: AuthoritativeHit) => void;
   onStatus: (status: NetStatus, message?: string) => void;
   /** Fired when position sync switches between WebTransport and WS. */
   onChannel?: (channel: NetChannel) => void;
@@ -358,6 +374,30 @@ export class RaceNet {
     }
   }
 
+  /** Report a predicted human-human contact for the server to
+      adjudicate. Reliable WS only — never the WT datagram channel,
+      which stays 60Hz positions and may drop packets. A few dozen
+      bytes, at most a few per second per pair (engine cooldown), so
+      bandwidth impact is negligible next to position sync. */
+  sendHit(report: HitReport): void {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    const other = Number(report.otherId);
+    if (!Number.isFinite(other)) return;
+    this.ws.send(
+      JSON.stringify({
+        t: "hit",
+        other,
+        nx: report.nx,
+        nz: report.nz,
+        vax: report.vax,
+        vaz: report.vaz,
+        vbx: report.vbx,
+        vbz: report.vbz,
+        pen: report.penetration,
+      }),
+    );
+  }
+
   private setChannel(channel: NetChannel): void {
     if (this.channel === channel) return;
     this.channel = channel;
@@ -529,6 +569,28 @@ export class RaceNet {
       case "horn":
         this.cb.onHorn(String(msg.id ?? ""));
         break;
+      case "hit": {
+        const hit: AuthoritativeHit = {
+          seq: num(msg.seq),
+          aId: String(msg.a ?? ""),
+          bId: String(msg.b ?? ""),
+          dvx: num(msg.dvx),
+          dvz: num(msg.dvz),
+          yawA: num(msg.yawA),
+          yawB: num(msg.yawB),
+          strength: num(msg.strength),
+        };
+        // A malformed or absurd impulse must never reach physics.
+        if (
+          hit.aId !== "" &&
+          hit.bId !== "" &&
+          hit.aId !== hit.bId &&
+          Math.hypot(hit.dvx, hit.dvz) <= 40
+        ) {
+          this.cb.onHit(hit);
+        }
+        break;
+      }
       case "error": {
         // e.g. room full: surface it and do not hammer reconnects.
         this.stopReconnect = true;
