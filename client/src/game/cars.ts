@@ -107,7 +107,7 @@ export const CARS: CarSpec[] = [
     wheel: "太极",
     name: "比亚迪汉",
     brand: "比亚迪 · 王朝网",
-    tagline: "最长最端正三厢旗舰，龙颜贯穿尾灯",
+    tagline: "最长三厢旗舰敞篷版，龙颜贯穿尾灯",
     colors: [
       { name: "时光灰", hex: "#6e7681" },
       { name: "雪域白", hex: "#f4f6f8" },
@@ -123,7 +123,7 @@ export const CARS: CarSpec[] = [
     wheel: "轮回眼",
     name: "比亚迪秦PLUS",
     brand: "比亚迪 · 王朝网",
-    tagline: "最短最窄紧凑家用，大格栅好停车",
+    tagline: "最短最窄紧凑敞篷版，大格栅好停车",
     colors: [
       { name: "雪域白", hex: "#f4f6f8" },
       { name: "时光灰", hex: "#7a828c" },
@@ -187,7 +187,7 @@ export const CARS: CarSpec[] = [
     wheel: "写轮眼",
     name: "仰望U9",
     brand: "仰望 · 纯电超跑",
-    tagline: "四电机超跑，蝴蝶门加大尾翼，极速天花板",
+    tagline: "四电机敞篷超跑，蝴蝶门加大尾翼，极速天花板",
     colors: [
       { name: "曜石红", hex: "#c8102e" },
       { name: "星云银", hex: "#c7ccd1" },

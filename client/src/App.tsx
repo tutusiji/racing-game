@@ -3635,7 +3635,8 @@ function MiniMap({ racers, mapId }: { racers: RacerRow[]; mapId: MapId }) {
 function CarSilhouette({ carId, className }: { carId: CarId; className?: string }) {
   const body =
     carId === "yangwangu9"
-      ? "M2 29 L10 24 Q22 20 34 13 Q42 8 54 10 Q66 12 74 18 L90 21 Q95 22 95 27 L95 30 L84 30 A8 8 0 0 0 68 30 L33 30 A8 8 0 0 0 17 30 L3 30 Q1 30 2 29 Z"
+      ? // Convertible supercar: open cockpit, windshield only, wing stays.
+        "M2 29 L10 24 Q20 20 30 18 L38 17 L52 17 L56 9 L60 9 L66 17 L82 20 Q93 21 95 26 L95 30 L84 30 A8 8 0 0 0 68 30 L33 30 A8 8 0 0 0 17 30 L3 30 Q1 30 2 29 Z"
       : carId === "shark"
       ? "M3 30 L3 18 L34 18 L38 9 Q39 7 43 7 L64 7 Q68 7 70 11 L76 18 L90 19 Q94 20 94 25 L94 30 L84 30 A8 8 0 0 0 68 30 L34 30 A8 8 0 0 0 18 30 Z"
       : carId === "fangchengbao"
@@ -3646,12 +3647,15 @@ function CarSilhouette({ carId, className }: { carId: CarId; className?: string 
         ? "M14 20 L16 9 Q17 5 22 5 L58 5 Q64 5 68 9 L78 14 L88 16 Q93 17 93 21 L92 24 L84 24 L68 24 L34 24 L18 24 L13 24 Q12 22 14 20 Z"
         : carId === "seagull"
         ? "M6 27 L12 18 Q15 13 23 12 L39 10 Q48 9 55 14 L66 19 Q80 21 88 24 Q93 26 92 30 L83 30 A8 8 0 0 0 67 30 L34 30 A8 8 0 0 0 18 30 L7 30 Q4 30 6 27 Z"
+        : carId === "han" || carId === "qinplus"
+        ? // Convertibles: open cockpit dip, only the windshield rises.
+          "M3 28 L12 21 Q20 18 30 17 L38 16 L52 16 L56 8 L60 8 L66 16 L84 19 Q93 21 94 26 L94 30 L84 30 A8 8 0 0 0 68 30 L33 30 A8 8 0 0 0 17 30 L4 30 Q1 30 3 28 Z"
         : "M3 28 L14 21 Q25 18 35 12 Q43 7 53 9 Q64 11 72 17 L88 21 Q94 23 94 27 L94 30 L84 30 A8 8 0 0 0 68 30 L33 30 A8 8 0 0 0 17 30 L4 30 Q1 30 3 28 Z";
   return (
     <svg aria-hidden="true" viewBox="0 0 96 38" className={className} fill="none">
       <path d={body} fill="currentColor" opacity="0.9" />
       <path
-        d={carId === "shark" ? "M42 11 L63 11 L68 17 L40 17 Z" : carId === "fangchengbao" || carId === "songplus" || carId === "yuanplus" ? "M18 13 L29 11 L38 11 L38 17 L16 17 Z M42 11 L51 14 L58 17 L42 17 Z" : "M31 15 Q39 10 48 11 L56 16 L31 17 Z"}
+        d={carId === "shark" ? "M42 11 L63 11 L68 17 L40 17 Z" : carId === "fangchengbao" || carId === "songplus" || carId === "yuanplus" ? "M18 13 L29 11 L38 11 L38 17 L16 17 Z M42 11 L51 14 L58 17 L42 17 Z" : carId === "han" || carId === "qinplus" || carId === "yangwangu9" ? "M54 10 L59 10 L64 16 L58 16 Z" : "M31 15 Q39 10 48 11 L56 16 L31 17 Z"}
         fill="#0c1b28"
         opacity="0.72"
       />

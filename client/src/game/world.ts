@@ -1506,11 +1506,15 @@ function chevronTexture(): THREE.CanvasTexture {
 // ---- cars ------------------------------------------------------------------------
 //
 // Two model families share one CarVisual contract:
-//  - Simon car: Bruno Simon's folio-2025 GLB (MIT), loaded once, merged by
-//    material and cloned per instance. The GLB ships one wheelContainer;
-//    only its wheelCylinder (tire + rim) spins — wheelGuard and
-//    wheelSuspension stay static, following body/steering only.
-//    If the GLB fails to load, a procedural buggy stands in — never a blank.
+//  - Simon car: Bruno Simon's folio-2025 GLB (MIT) only — the yellow
+//    tall off-roader with the roll cage. Loaded once, merged by material
+//    and cloned per instance; preloaded when the engine is constructed
+//    so it is ready before the garage preview. There is deliberately no
+//    procedural stand-in: the car stays hidden until the GLB lands (and
+//    the load retries), so it never flashes a different-looking car and
+//    then swaps. The GLB ships one wheelContainer; only its
+//    wheelCylinder (tire + rim) spins — wheelGuard and wheelSuspension
+//    stay static, following body/steering only.
 //  - BYD / Fangchengbao cars: streamlined procedural bodies. Each model is
 //    a spline-curved side profile (arc roof, flowing hood, rounded tail)
 //    extruded across the width with a generous bevel, flank-tapered and
@@ -1554,14 +1558,13 @@ interface ShapeParams {
   wheelR: number;
   wheelbase: number;
   nameY: number;
-  /** Exhaust/flame height override (Simon GLB tail sits far above its
-      procedural fallback's clearance). */
+  /** Exhaust/flame height override (the Simon GLB tail sits high). */
   exhaustY?: number;
 }
 
 const SHAPES: Record<CarId, ShapeParams> = {
-  // Fallback shape if the Simon GLB cannot load: a tall buggy stand-in
-  // with big wheels, matching the GLB's original proportions.
+  // Simon GLB dimensions only (shadow / name plate / exhaust placement);
+  // the model itself is the GLB, never a procedural build.
   simon: { length: 3.55, width: 1.94, clearance: 0.74, bodyTop: 1.34, hoodY: 1.28, noseDrop: 0.1, cabinFront: 0.62, cabinRear: -0.95, roofY: 1.98, rearGlass: 0.3, roofRails: false, wheelR: 0.53, wheelbase: 2.35, nameY: 3.05, exhaustY: 1.62 },
   // 方程豹豹5: boxy hard-core off-roader, high clearance, big tires.
   fangchengbao: { length: 4.05, width: 1.95, clearance: 0.36, bodyTop: 1.1, hoodY: 1.06, noseDrop: 0.04, cabinFront: 0.92, cabinRear: -1.62, roofY: 1.74, rearGlass: 0.12, roofRails: true, offroad: true, wheelR: 0.52, wheelbase: 2.65, nameY: 2.6 },
@@ -1681,6 +1684,10 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
   const isPickup = !!s.pickup;
   const isChunky = isOffroad || isPickup;
   const isSimon = carId === "simon";
+  // 比亚迪汉 + 秦PLUS + 仰望U9 are convertibles: no roof panel, no glass
+  // cabin — just a raked windshield over an open cockpit
+  // (seats/dashboard in trim, sized from each car's cabin parameters).
+  const isConvertible = carId === "han" || carId === "qinplus" || carId === "yangwangu9";
   const isSuv = isChunky || carId === "songplus" || carId === "yuanplus";
   const isSeagull = carId === "seagull";
 
@@ -1751,7 +1758,7 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
       isChunky ? 0.04 : 0.07,
     ),
   );
-  bodyParts.push(roof);
+  if (!isConvertible) bodyParts.push(roof); // 敞篷：no roof panel
   // Fender haunches: flattened ellipsoid brows sitting above each tire
   // crown, behind the tire's outer face, so the full wheel disc stays
   // visible and reads clearly against the flank.
@@ -1773,8 +1780,9 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
     bumper.translate(bx, by, 0);
     bodyParts.push(bumper);
   }
-  // Shark-fin antenna (the U9 supercar keeps a clean roof).
-  if (carId !== "yangwangu9") {
+  // Shark-fin antenna (the U9 keeps a clean roof; the convertibles
+  // have no roof to mount one on).
+  if (carId !== "yangwangu9" && !isConvertible) {
     const fin = new THREE.ConeGeometry(0.09, 0.24, 4);
     fin.scale(1.8, 1, 0.5);
     fin.translate(roofRear + 0.22, s.roofY + 0.14, 0);
@@ -1810,8 +1818,33 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
 
   // Glass cabin: spline arc from rear glass over the roof to the
   // windshield, tapered and smooth-shaded like the body shell.
+  // Convertibles keep only the raked windshield panel of that arc.
   const cabinMidY = (s.bodyTop + s.roofY) / 2;
-  const cabin = smoothGeo(
+  const shieldBaseX = s.cabinFront - 0.07;
+  const shieldTopX = s.cabinFront - 0.43;
+  const shieldBaseY = s.bodyTop - 0.06;
+  const shieldTopY = s.bodyTop + 0.44;
+  const cabin = isConvertible
+    ? smoothGeo(
+        taperFlanks(
+          extrudedProfile(
+            [
+              [shieldBaseX, shieldBaseY],
+              [shieldTopX, shieldTopY],
+              [shieldTopX - 0.08, shieldTopY],
+              [shieldBaseX - 0.1, shieldBaseY],
+            ],
+            s.width - 0.5,
+            0.02,
+          ),
+          s.bodyTop,
+          shieldTopY,
+          0.16,
+          s.length,
+          0,
+        ),
+      )
+    : smoothGeo(
     taperFlanks(
       extrudedProfile(
         [
@@ -1886,8 +1919,10 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
   addTrim(0.5, 0.1, s.width * 0.72, tail + 0.24, s.clearance + 0.05, 0, isSuv ? 0x9aa3ab : dark); // rear diffuser / skid
   addTrim(0.05, 0.17, 0.52, tail - 0.01, s.bodyTop - 0.42, 0, 0xf4f6f8); // rear plate
   addTrim(0.05, 0.15, 0.46, nose + 0.005, s.clearance + 0.3, 0, 0xf4f6f8); // front plate
-  // Sunroof glass inset.
-  addTrim(roofLen * 0.62, 0.045, s.width - 0.66, (roofFront + roofRear) / 2, s.roofY + 0.055, 0, 0x16222c);
+  // Sunroof glass inset (convertibles have no roof to inset it in).
+  if (!isConvertible) {
+    addTrim(roofLen * 0.62, 0.045, s.width - 0.66, (roofFront + roofRear) / 2, s.roofY + 0.055, 0, 0x16222c);
+  }
   for (const side of [-1, 1]) {
     const flankZ = side * (s.width / 2 - 0.015);
     // BYD Han: no black side skirt — between its long wheelbase tires
@@ -1978,6 +2013,69 @@ function proceduralGeos(carId: CarId): ProceduralGeos {
       addEllipsoid(0.1, 0.13, 0.16, nose - 0.12, s.hoodY - 0.12, side * s.width * 0.32, 0xeaf7ff);
     }
     addCapsuleBar(s.width * 0.46, 0.05, nose - 0.06, s.clearance + 0.26, 0, dark);
+  }
+  if (isConvertible) {
+    // Open cockpit for the 汉 / 秦PLUS / U9 convertibles: dark tub sunk into
+    // the beltline, cognac seats, dashboard + screen, steering wheel,
+    // A-pillars framing the windshield, speedster humps on the rear
+    // deck. All sized from the car's cabin parameters.
+    const seat = 0xa06a42;
+    const cockpitFront = s.cabinFront - 0.27;
+    const cockpitRear = s.cabinRear - 0.05;
+    const tubLen = cockpitFront - cockpitRear;
+    const tubCx = (cockpitFront + cockpitRear) / 2;
+    const seatZ = s.width * 0.23;
+    const seatW = s.width * 0.3;
+    addTrim(tubLen, 0.1, s.width - 0.4, tubCx, s.bodyTop + 0.02, 0, 0x1a1e24); // cockpit tub
+    for (const side of [-1, 1]) {
+      // Door-top rail along the cockpit opening.
+      addTrim(tubLen, 0.09, 0.09, tubCx, s.bodyTop + 0.08, side * (s.width / 2 - 0.22), dark);
+      // A-pillar up the windshield edge + speedster hump behind.
+      const pillarLen = Math.hypot(shieldBaseX - shieldTopX, shieldTopY - shieldBaseY) + 0.04;
+      const pillarTilt = Math.atan2(shieldBaseX - shieldTopX, shieldTopY - shieldBaseY);
+      addTrim(
+        0.07, pillarLen, 0.07,
+        (shieldBaseX + shieldTopX) / 2, (shieldBaseY + shieldTopY) / 2,
+        side * (s.width / 2 - 0.28), dark, pillarTilt,
+      );
+      addEllipsoid(0.28, 0.09, 0.24, cockpitRear - 0.14, s.bodyTop + 0.05, side * seatZ, 0x23282e);
+    }
+    addCapsuleBar(s.width - 0.56, 0.035, shieldTopX - 0.04, shieldTopY + 0.01, 0, dark); // windshield header
+    // Dashboard + centre screen.
+    addTrim(0.32, 0.16, s.width - 0.52, cockpitFront - 0.08, s.bodyTop + 0.1, 0, 0x23282e);
+    addTrim(0.05, 0.2, 0.52, cockpitFront - 0.22, s.bodyTop + 0.24, 0, 0x9fd8e8, -0.2);
+    // Front seats: cushion, reclined backrest, headrest.
+    const cushionX = cockpitFront - 0.62;
+    for (const side of [-1, 1]) {
+      addTrim(0.52, 0.12, seatW, cushionX, s.bodyTop + 0.06, side * seatZ, seat);
+      addTrim(0.14, 0.54, seatW, cushionX - 0.3, s.bodyTop + 0.18, side * seatZ, seat, 0.22);
+      addTrim(0.12, 0.17, seatW * 0.62, cushionX - 0.4, s.bodyTop + 0.46, side * seatZ, seat, 0.22);
+    }
+    if (carId === "yangwangu9") {
+      // Two-seat supercar: no rear bench — a vented engine deck fills
+      // the space behind the seats, under the wing.
+      addTrim(0.9, 0.08, s.width - 0.72, cockpitRear + 0.42, s.bodyTop + 0.04, 0, 0x14181d);
+      for (let i = 0; i < 4; i++) {
+        addTrim(0.07, 0.05, s.width - 0.92, cockpitRear + 0.16 + i * 0.19, s.bodyTop + 0.09, 0, 0x2c333a);
+      }
+    } else {
+      // Rear bench + headrests.
+      addTrim(0.45, 0.12, s.width - 0.62, cockpitRear + 0.38, s.bodyTop + 0.06, 0, seat);
+      addTrim(0.13, 0.48, s.width - 0.62, cockpitRear + 0.14, s.bodyTop + 0.2, 0, seat, 0.18);
+      for (const side of [-1, 1]) {
+        addTrim(0.11, 0.16, 0.3, cockpitRear + 0.08, s.bodyTop + 0.48, side * seatZ, seat, 0.18);
+      }
+    }
+    // Centre console + steering wheel on its column (driver side).
+    addTrim(0.7, 0.14, 0.24, cushionX, s.bodyTop + 0.08, 0, dark);
+    addTrim(0.3, 0.06, 0.06, cockpitFront - 0.18, s.bodyTop + 0.2, seatZ, dark, -0.3);
+    const wheel = new THREE.TorusGeometry(0.17, 0.028, 8, 20).rotateY(Math.PI / 2);
+    wheel.applyMatrix4(
+      new THREE.Matrix4()
+        .makeRotationZ(0.35)
+        .setPosition(cockpitFront - 0.34, s.bodyTop + 0.28, seatZ),
+    );
+    trimParts.push(paintGeo(wheel, dark));
   }
   if (carId === "yangwangu9") {
     // 仰望U9 signature kit (from the reference photos): sharp C-shaped
@@ -2777,6 +2875,13 @@ function loadSimonTemplate(carId: CarId): Promise<THREE.Group> {
   return pending;
 }
 
+/** Start fetching the Simon GLB early (engine construction) so the
+    garage preview shows the real car immediately instead of waiting
+    on the network after the player picks it. */
+export function preloadSimonCar(): void {
+  void loadSimonTemplate("simon").catch(() => undefined);
+}
+
 // ---- createCar ---------------------------------------------------------------------
 
 let shadowGeo: THREE.BufferGeometry | null = null;
@@ -2882,36 +2987,52 @@ export function createCar(colorHex: string, rawCarId: CarId = "seal"): CarVisual
     });
   };
 
-  buildProcedural();
-
-  if (spec.glb) {
-    // Swap the procedural stand-in for the real Simon model once loaded.
-    loadSimonTemplate(carId)
-      .then((template) => {
-        if (disposed) return;
-        clearModel();
-        const instance = template.clone(true);
-        instance.traverse((node) => {
-          if (node instanceof THREE.Mesh) node.castShadow = true;
-          if (node instanceof THREE.Mesh && node.userData.painted) {
-            const mat = (node.material as THREE.MeshStandardMaterial).clone();
-            mat.color.set(currentColor);
-            node.material = mat;
-            instanceMats.add(mat);
-            paintMats.push(mat);
+  if (!spec.glb) {
+    buildProcedural();
+  } else {
+    // Simon is GLB-only: no procedural stand-in is ever built, so the
+    // car cannot flash one version and then swap to another. The body
+    // (model + exhaust/flame) stays hidden until the GLB lands; the
+    // shadow and name plate still mark its place. A failed load
+    // retries with backoff instead of substituting a different car.
+    body.visible = false;
+    const load = (attempt: number): void => {
+      loadSimonTemplate(carId)
+        .then((template) => {
+          if (disposed) return;
+          clearModel();
+          const instance = template.clone(true);
+          instance.traverse((node) => {
+            if (node instanceof THREE.Mesh) node.castShadow = true;
+            if (node instanceof THREE.Mesh && node.userData.painted) {
+              const mat = (node.material as THREE.MeshStandardMaterial).clone();
+              mat.color.set(currentColor);
+              node.material = mat;
+              instanceMats.add(mat);
+              paintMats.push(mat);
+            }
+          });
+          model.add(instance);
+          const steer = instance.getObjectByName("steerPivot");
+          const spinF = instance.getObjectByName("spinFront");
+          const spinR = instance.getObjectByName("spinRear");
+          if (steer) frontPivots.push(steer);
+          if (spinF) spinNodes.push({ node: spinF, sign: 1 });
+          if (spinR) spinNodes.push({ node: spinR, sign: 1 });
+          body.visible = true;
+        })
+        .catch((err) => {
+          if (disposed) return;
+          if (attempt < 4) {
+            setTimeout(() => {
+              if (!disposed) load(attempt + 1);
+            }, 800 * (attempt + 1));
+          } else {
+            console.warn(`Simon GLB load failed for ${carId} after retries`, err);
           }
         });
-        model.add(instance);
-        const steer = instance.getObjectByName("steerPivot");
-        const spinF = instance.getObjectByName("spinFront");
-        const spinR = instance.getObjectByName("spinRear");
-        if (steer) frontPivots.push(steer);
-        if (spinF) spinNodes.push({ node: spinF, sign: 1 });
-        if (spinR) spinNodes.push({ node: spinR, sign: 1 });
-      })
-      .catch((err) => {
-        console.warn(`Simon GLB load failed for ${carId}, keeping procedural car`, err);
-      });
+    };
+    load(0);
   }
 
   if (!shadowGeo) shadowGeo = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
@@ -2961,8 +3082,8 @@ export function createCar(colorHex: string, rawCarId: CarId = "seal"): CarVisual
   // ---- Nitro exhaust flame -------------------------------------------------
   // Twin exhaust pipes at the tail (always visible) + layered additive
   // cones (orange outer, blue mid, pale core) and a small particle jet,
-  // shown only while boosting. Parented to `body`, not `model`, so the
-  // Simon GLB swap (clearModel) can never delete it, and it follows body
+  // shown only while boosting. Parented to `body`, not `model`, so
+  // clearModel can never delete it, and it follows body
   // roll as well as the car's heading/pitch. Local axes: +x nose, -x tail.
   if (!flameConeGeo) flameConeGeo = new THREE.ConeGeometry(1, 1, 10, 1, true);
   if (!exhaustGeo) exhaustGeo = new THREE.CylinderGeometry(0.07, 0.08, 0.28, 10);

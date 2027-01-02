@@ -31,7 +31,7 @@ import {
 } from "./track";
 
 export type { MapId };
-import { buildWorld, createCar, setMaxAnisotropy, type CarVisual, type World } from "./world";
+import { buildWorld, createCar, preloadSimonCar, setMaxAnisotropy, type CarVisual, type World } from "./world";
 import { carById, carPhysics, resolveCarId, type CarId } from "./cars";
 import { PropField, type PropCarInput } from "./props";
 import { RapierPhysics } from "./rapier";
@@ -530,6 +530,9 @@ export class Game {
   constructor(container: HTMLElement, cb: GameCallbacks) {
     this.container = container;
     this.cb = cb;
+    // Fetch the Simon GLB in parallel with renderer setup so the
+    // garage preview never waits on it (it has no stand-in model).
+    preloadSimonCar();
     const grid = track.at(GRID_S);
     this.x = grid.x + grid.nx * HUMAN_GRID_LATERAL;
     this.z = grid.z + grid.nz * HUMAN_GRID_LATERAL;
