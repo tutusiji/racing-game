@@ -293,6 +293,7 @@ function toRemote(p: NetPlayer): RemotePlayerState {
     lap: p.lap,
     progress: p.progress,
     boosting: p.boosting,
+    drifting: p.drifting,
     racing: true,
     finished: false,
     finishMs: null,
@@ -1023,6 +1024,7 @@ export function App() {
         car: identityRef.current.carId,
         color: identityRef.current.color,
         boosting: f.boosting,
+        drifting: f.drifting,
       });
     };
     const loop = () => {
@@ -1456,7 +1458,7 @@ export function App() {
       name: selfName,
       color,
       car: carId,
-      x: 0, y: 0, z: 0, heading: 0, speed: 0, lap: 1, progress: 0, boosting: false, ready,
+      x: 0, y: 0, z: 0, heading: 0, speed: 0, lap: 1, progress: 0, boosting: false, drifting: false, ready,
     };
     return sortRoster([...lobbyPlayers, selfEntry]);
   }, [lobbyPlayers, selfId, displayNickname, color, carId, ready]);
@@ -2966,7 +2968,7 @@ export function App() {
                     <HelpRow keys={["自动油门"]} text="GO 后自动全油门，不用按油门" />
                     <HelpRow keys={["◀", "▶"]} text="右下大方向键转向" />
                     <HelpRow keys={["氮气"]} text="左下大按钮，按住加速" />
-                    <HelpRow keys={["漂移", "◀ ▶"]} text="按住漂移加方向甩尾过弯，地上留黑色胎痕" />
+                    <HelpRow keys={["漂移", "◀ ▶"]} text="按住漂移加方向甩尾过弯，地上留黑色胎痕，全房间都看得见" />
                     <HelpRow keys={["刹车"]} text="按住减速，停稳继续按倒车，松开自动加速" />
                     <HelpRow keys={["跳", "喇叭"]} text="跳跃、按喇叭和发表情" />
                     <HelpRow keys={["复原"]} text="左侧按钮，落回赛道中央" />
@@ -2977,7 +2979,7 @@ export function App() {
                     <HelpRow keys={["◀", "▶"]} text="右下大方向键转向，可与油门同时按住" />
                     <HelpRow keys={["油门", "刹车"]} text="前进、刹车与倒车" />
                     <HelpRow keys={["氮气"]} text="按住并同时踩油门加速" />
-                    <HelpRow keys={["漂移", "◀ ▶"]} text="按住漂移加方向甩尾过弯，地上留黑色胎痕" />
+                    <HelpRow keys={["漂移", "◀ ▶"]} text="按住漂移加方向甩尾过弯，地上留黑色胎痕，全房间都看得见" />
                     <HelpRow keys={["跳", "喇叭"]} text="跳跃、按喇叭和发表情" />
                     <HelpRow keys={["复原"]} text="左侧按钮，落回赛道中央" />
                     <HelpRow keys={["拖拽"]} text="转动视角；横屏视野更宽" />
@@ -2987,7 +2989,7 @@ export function App() {
                 <>
                   <HelpRow keys={["W", "A", "S", "D"]} text="驾驶与转向，也可用方向键" />
                   <HelpRow keys={["Ctrl"]} text="按住氮气加速" />
-                  <HelpRow keys={["Shift", "A / D"]} text="按住 Shift 加方向漂移过弯，地上留黑色胎痕" />
+                  <HelpRow keys={["Shift", "A / D"]} text="按住 Shift 加方向漂移过弯，地上留黑色胎痕，全房间都看得见" />
                   <HelpRow keys={["空格"]} text="跳跃" />
                   <HelpRow keys={["H", "1–4"]} text="喇叭与表情气泡" />
                   <HelpRow keys={["R", "C"]} text="复原落回赛道中央、切换视角" />

@@ -2,12 +2,17 @@
 // car slides, fading out over a few seconds (QQ飞车 / 跑跑卡丁车
 // style). One preallocated BufferGeometry ring buffer — segments are
 // overwritten oldest-first, so a long drift never allocates and the
-// whole trail is a single draw call. Purely local cosmetics: marks
-// are never synced to other players.
+// whole trail is a single draw call. Self and remote cars share this
+// one buffer: the drift flag rides the position sync (flags bit1),
+// and each viewer lays the ribbons under the interpolated remote
+// cars locally — no mark geometry ever crosses the network.
 
 import * as THREE from "three";
 
-const MAX_SEGMENTS = 1000;
+// Sized for the whole room drifting at once: one car lays ~90
+// segments/s (two wheels, one per 0.55m at speed) and marks live 7s,
+// so 1000 only covered ~1.5 cars before the ring ate fresh marks.
+const MAX_SEGMENTS = 3200;
 const LIFE_MS = 7000;
 const WIDTH = 0.36;
 const START_ALPHA = 0.72;

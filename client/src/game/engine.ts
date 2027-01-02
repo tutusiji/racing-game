@@ -66,6 +66,8 @@ export interface RemotePlayerState {
   finishMs: number | null;
   /** Nitro active — drives the exhaust flame on remote cars. */
   boosting: boolean;
+  /** Drift engaged — lays black tire marks under remote cars. */
+  drifting: boolean;
   hornAt: number;
   emoji: string;
   emojiAt: number;
@@ -281,6 +283,10 @@ interface RemoteSnapshot {
   z: number;
   heading: number;
   speed: number;
+  /** Drift flag as of this snapshot, so tire marks start/stop in
+      step with the interpolated (delayed) rendered position instead
+      of the newest state, which runs interpDelayMs ahead of it. */
+  drifting: boolean;
 }
 
 interface RemoteCar {
@@ -316,6 +322,9 @@ interface RemoteCar {
   offsetVelX: number;
   offsetVelZ: number;
   yawOffset: number;
+  /** Last rear-wheel positions where this car's tire marks were
+      laid; null breaks the ribbon (drift released / teleported). */
+  markLast: Array<{ x: number; z: number } | null>;
 }
 
 /** Remote cars render behind the newest snapshot so there is almost
@@ -1079,6 +1088,7 @@ export class Game {
         z: p.z,
         heading: p.heading,
         speed: p.speed,
+        drifting: p.drifting,
       };
       let car = this.remotes.get(p.playerId);
       if (!car) {
@@ -1105,6 +1115,7 @@ export class Game {
           offsetVelX: 0,
           offsetVelZ: 0,
           yawOffset: 0,
+          markLast: [null, null],
         };
         this.remotes.set(p.playerId, car);
         this.ensureRemoteVisual(car);
@@ -1120,6 +1131,7 @@ export class Game {
           car.z = p.z;
           car.y = p.y;
           car.heading = p.heading;
+          car.markLast = [null, null];
         } else if (last && receivedAt <= last.t) {
           car.buffer[car.buffer.length - 1] = snap;
         } else {
@@ -1252,6 +1264,10 @@ export class Game {
       finished: this.phase === "finished",
       finishMs: this.finishMs,
       boosting: this.selfBoosting(),
+      // Synced so every viewer lays tire marks under this car while
+      // it slides (flags bit1 in net.ts). Raw engagement state: the
+      // receiving side applies its own speed/ground gates.
+      drifting: this.drifting && !this.preview,
       car: this.selfCarId,
       hornAt: this.hornAt,
       emoji: this.emoji,
@@ -1770,22 +1786,44 @@ export class Game {
       this.markLast = [null, null];
       return;
     }
-    const cosH = Math.cos(this.heading);
-    const sinH = Math.sin(this.heading);
+    this.layDriftMarks(this.x, this.z, this.heading, groundY, this.markLast, now);
+  }
+
+  /** Lay one pair of rear-wheel ribbon segments for a drifting car
+      (self or remote) into the shared TireMarks buffer. `last` is
+      the car's per-wheel ribbon state: null entries start a fresh
+      ribbon, and a wheel that jumped implausibly far since its last
+      segment (teleport, snapshot stall, respawn) restarts instead
+      of streaking one long mark across the map. */
+  private layDriftMarks(
+    cx: number,
+    cz: number,
+    heading: number,
+    groundY: number,
+    last: Array<{ x: number; z: number } | null>,
+    now: number,
+  ): void {
+    const cosH = Math.cos(heading);
+    const sinH = Math.sin(heading);
     // Rear wheels: local (-1.35, ±0.83) rotated into world space
     // (forward = (cos h, sin h); local +z maps to (-sin h, cos h)).
     for (let i = 0; i < 2; i++) {
       const lz = i === 0 ? 0.83 : -0.83;
-      const wx = this.x + -1.35 * cosH - lz * sinH;
-      const wz = this.z + -1.35 * sinH + lz * cosH;
-      const last = this.markLast[i];
-      if (last && Math.hypot(wx - last.x, wz - last.z) >= 0.55) {
+      const wx = cx + -1.35 * cosH - lz * sinH;
+      const wz = cz + -1.35 * sinH + lz * cosH;
+      const prev = last[i];
+      if (!prev) {
+        last[i] = { x: wx, z: wz };
+        continue;
+      }
+      const moved = Math.hypot(wx - prev.x, wz - prev.z);
+      if (moved > 2.5) {
+        last[i] = { x: wx, z: wz };
+      } else if (moved >= 0.55) {
         // Road ribbon sits at +0.02, cream edge lines at +0.035 —
         // marks at +0.05 clear both without visibly floating.
-        this.marks.addSegment(last.x, last.z, wx, wz, groundY + 0.05, now);
-        this.markLast[i] = { x: wx, z: wz };
-      } else if (!last) {
-        this.markLast[i] = { x: wx, z: wz };
+        this.marks.addSegment(prev.x, prev.z, wx, wz, groundY + 0.05, now);
+        last[i] = { x: wx, z: wz };
       }
     }
   }
@@ -2170,9 +2208,10 @@ export class Game {
       let tz: number;
       let tHeading: number;
       let tSpeed: number;
+      let tDrifting: boolean;
       let extrapolating = false;
       if (renderT <= first.t) {
-        ({ x: tx, y: ty, z: tz, heading: tHeading, speed: tSpeed } = first);
+        ({ x: tx, y: ty, z: tz, heading: tHeading, speed: tSpeed, drifting: tDrifting } = first);
       } else if (renderT >= last.t) {
         extrapolating = true;
         // Snapshots stalled: extrapolate along the velocity implied by
@@ -2196,6 +2235,7 @@ export class Game {
         ty = last.y;
         tHeading = last.heading;
         tSpeed = last.speed;
+        tDrifting = last.drifting;
       } else {
         // Find the pair straddling renderT (buffer is short: ~3-6 deep).
         let a = first;
@@ -2214,6 +2254,9 @@ export class Game {
         tz = a.z + (b.z - a.z) * alpha;
         tHeading = angleLerp(a.heading, b.heading, alpha);
         tSpeed = a.speed + (b.speed - a.speed) * alpha;
+        // Flag of the interval's start snapshot: marks begin/end with
+        // the rendered slide, not a snapshot early or late.
+        tDrifting = a.drifting;
       }
       const dist = Math.hypot(tx - car.x, tz - car.z);
       if (dist > 8) {
@@ -2221,6 +2264,7 @@ export class Game {
         car.y = ty;
         car.z = tz;
         car.heading = tHeading;
+        car.markLast = [null, null];
       } else {
         const k = extrapolating || dist > 1.5 ? kRecover : kSteady;
         car.x += (tx - car.x) * k;
@@ -2244,6 +2288,24 @@ export class Game {
         car.offsetZ *= 3.2 / offLen;
       }
       car.yawOffset *= Math.exp(-2.0 * dt);
+      // Remote drift tire marks: the synced drift flag (flags bit1)
+      // plus the interpolated speed gate the ribbon; the sender's
+      // own client already ended the drift when airborne, and the
+      // flag travels with the position snapshots, so no separate
+      // ground check is needed here. Marks follow the visual car
+      // (collision offset + yaw kick included) at its synced height.
+      if (tDrifting && !this.preview && Math.abs(tSpeed) >= 6) {
+        this.layDriftMarks(
+          car.x + car.offsetX,
+          car.z + car.offsetZ,
+          car.heading + car.yawOffset,
+          car.y,
+          car.markLast,
+          now,
+        );
+      } else {
+        car.markLast = [null, null];
+      }
     }
   }
 

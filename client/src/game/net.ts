@@ -49,9 +49,11 @@
 //                    u16 flags
 // Nicknames are not in the binary snapshot; they are resolved from the
 // WS-maintained roster table by player id.
-// flags bit0 = nitro boosting (exhaust flame on remote cars); the
-// server stores and rebroadcasts flags verbatim. The WS JSON state
-// carries the same bit as `flags` plus a `boosting` boolean.
+// flags bit0 = nitro boosting (exhaust flame on remote cars),
+// bit1 = drifting (black tire marks under remote cars); the server
+// stores and rebroadcasts flags verbatim, so new bits need no server
+// change. The WS JSON state carries the same bits as `flags` plus
+// `boosting` / `drifting` booleans.
 //
 // If WebTransport is unsupported, times out (2.5s), errors, or drops
 // mid-race, position sync falls back to the WebSocket transparently:
@@ -90,6 +92,8 @@ export interface NetPlayer {
   progress: number;
   /** Nitro active (flags bit0) — remote exhaust flame. */
   boosting: boolean;
+  /** Drift engaged (flags bit1) — remote tire marks. */
+  drifting: boolean;
   /** Lobby ready state (WS reliable event + snapshot field). */
   ready: boolean;
 }
@@ -154,6 +158,7 @@ export interface StateFields {
   car: string;
   color: string;
   boosting: boolean;
+  drifting: boolean;
 }
 
 const ENDPOINT = "wss://tuziki.com/race-ws";
@@ -366,7 +371,7 @@ export class RaceNet {
         // and looks it up in its car table to build WT snapshots, so
         // it must be the table's spelling, not the garage id.
         car: wireCarName(fields.car),
-        flags: fields.boosting ? 1 : 0,
+        flags: (fields.boosting ? 1 : 0) | (fields.drifting ? 2 : 0),
       }),
     );
   }
@@ -816,6 +821,7 @@ export class RaceNet {
         lap: Math.max(1, view.getUint8(off + 24)),
         progress: view.getFloat32(off + 25, true),
         boosting: (view.getUint16(off + 33, true) & 1) !== 0,
+        drifting: (view.getUint16(off + 33, true) & 2) !== 0,
         // Ready rides the reliable WS channel; the binary snapshot
         // must not clobber it back to false at 60Hz.
         ready: known?.ready ?? false,
@@ -849,7 +855,8 @@ export class RaceNet {
     view.setUint8(31, r);
     view.setUint8(32, g);
     view.setUint8(33, b);
-    view.setUint16(34, fields.boosting ? 1 : 0, true); // flags bit0: nitro
+    // flags: bit0 nitro, bit1 drifting (remote tire marks).
+    view.setUint16(34, (fields.boosting ? 1 : 0) | (fields.drifting ? 2 : 0), true);
     const gen = this.wtGen;
     this.wtPendingWrites++;
     writer.write(new Uint8Array(buf)).then(
@@ -965,6 +972,7 @@ function asPlayers(value: unknown): NetPlayer[] {
       lap: Math.max(1, Math.round(num(p.lap)) || 1),
       progress: num(p.progress),
       boosting: p.boosting === true || (num(p.flags) & 1) !== 0,
+      drifting: p.drifting === true || (num(p.flags) & 2) !== 0,
       ready: p.ready === true,
     });
   }
