@@ -107,6 +107,10 @@ export interface HudState {
   wrongWay: boolean;
   offTrack: boolean;
   boosting: boolean;
+  /** Engine output 0..1 for the bottom-right power gauge: throttle
+      load blended with speed fraction, pinned to 1 while nitro fires,
+      decaying to a coast value off-throttle. */
+  power: number;
   /** Arcade drift engaged — HUD chip + tire marks. */
   drifting: boolean;
   /** Local pause (multiplayer: only this car stops; the room races on). */
@@ -3230,6 +3234,18 @@ export class Game {
       return b.progress - a.progress;
     });
     const rank = rows.findIndex((r) => r.isSelf) + 1;
+    // Power-gauge value: revs jump the moment throttle is applied
+    // (even held against the countdown), then climb with speed;
+    // nitro pins it to full, coasting/braking lets it fall back.
+    const boosting = this.selfBoosting();
+    const speedFrac = clamp(
+      Math.abs(this.forwardSpeed()) / carPhysics(carById(this.selfCarId)).boostSpeed,
+      0,
+      1,
+    );
+    const throttle =
+      this.effectiveThrottle() && !this.preview && this.phase !== "finished";
+    const power = boosting ? 1 : throttle ? 0.42 + 0.53 * speedFrac : speedFrac * 0.3;
     const raceMs =
       this.phase === "racing"
         ? Math.round(now - this.raceStartAt)
@@ -3256,7 +3272,8 @@ export class Game {
       finishMs: this.finishMs,
       wrongWay: this.wrongWay && this.phase === "racing",
       offTrack: this.offTrack,
-      boosting: this.selfBoosting(),
+      boosting,
+      power: Math.round(power * 1000) / 1000,
       drifting: this.drifting,
       paused: this.paused,
       practiceMs: this.practiceStartAt ? Math.max(0, now - this.practiceStartAt) : 0,

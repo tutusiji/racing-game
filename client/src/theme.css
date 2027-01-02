@@ -277,6 +277,32 @@ input {
   box-shadow: 0 0 16px rgba(184, 241, 53, 0.72);
 }
 
+/* Bottom-right gauge cluster: needles spring between the 10Hz HUD
+   updates (slight overshoot past the target, like a real instrument);
+   the nitro needle swings slower and further. The value arc and tick
+   lighting ease along; while nitro fires, dashes flow along the arc
+   and a ring pulses behind the dial. */
+.race-gauge-needle {
+  transition: transform 190ms cubic-bezier(0.34, 1.35, 0.64, 1);
+  will-change: transform;
+}
+.race-gauge-needle-nitro {
+  transition: transform 520ms cubic-bezier(0.22, 1.25, 0.36, 1);
+  will-change: transform;
+}
+.race-gauge-arc {
+  transition: stroke-dashoffset 190ms ease-out;
+}
+.race-gauge-tick {
+  transition: stroke 160ms ease;
+}
+.race-gauge-flow {
+  animation: race-gauge-flow 620ms linear infinite;
+}
+.race-gauge-pulse {
+  animation: race-gauge-pulse 1s ease-in-out infinite;
+}
+
 .race-panel-in {
   animation: race-panel-in 420ms cubic-bezier(0.2, 0.9, 0.24, 1.08) both;
 }
@@ -357,6 +383,20 @@ input {
     transform: rotate(360deg);
   }
 }
+@keyframes race-gauge-flow {
+  to {
+    stroke-dashoffset: -20;
+  }
+}
+@keyframes race-gauge-pulse {
+  0%,
+  100% {
+    opacity: 0.22;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .race-panel-in,
@@ -364,11 +404,17 @@ input {
   .race-count-pop,
   .race-pulse-dot,
   .race-nitro-active,
+  .race-gauge-flow,
+  .race-gauge-pulse,
   .race-spinner {
     animation: none;
   }
   .race-btn,
   .race-perf-segment,
+  .race-gauge-needle,
+  .race-gauge-needle-nitro,
+  .race-gauge-arc,
+  .race-gauge-tick,
   .race-nitro {
     transition: none;
   }

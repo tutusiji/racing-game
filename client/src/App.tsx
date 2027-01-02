@@ -1333,8 +1333,9 @@ export function App() {
             ? [{ racer: racers.find((r) => r.isSelf)!, rank: hud?.rank ?? 8 }]
             : [{ racer: racers[7]!, rank: 8 }]),
         ];
-  const topSpeedKmh = (29 + spec.perf.top * 0.85) * 1.32 * 3.6;
-  const speedPct = Math.min(100, Math.max(0, ((hud?.speedKmh ?? 0) / topSpeedKmh) * 100));
+  // Bottom-right gauge cluster values (engine-computed power load +
+  // nitro state; needles animate between the 10Hz HUD updates).
+  const powerValue = Math.min(1, Math.max(0, hud?.power ?? 0));
   // HUD badge: auto-throttle is armed while driving (not after finish,
   // when the engine stops applying it and the car coasts to a halt).
   const showAutoThrottle = autoThrottleActive && phase !== "finished";
@@ -1549,21 +1550,8 @@ export function App() {
                           : "可加速"}
                 </span>
               </div>
-              <div className="mt-1.5">
-                <div className="mb-1 flex items-center justify-between text-[9px] font-black tracking-[0.16em] text-white/42">
-                  <span>动力输出</span>
-                  <span className={hud?.boosting || showAutoThrottle ? "text-[#b8f135]" : ""}>
-                    {hud?.boosting ? "N₂O BOOST" : showAutoThrottle ? "自动油门 · 开" : "OUTPUT"}
-                  </span>
-                </div>
-                <div className="h-1.5 overflow-hidden rounded-full border border-white/10 bg-black/34 shadow-[inset_0_1px_3px_rgba(0,0,0,0.45)]">
-                  <div
-                    className={`race-nitro h-full rounded-full ${hud?.boosting ? "race-nitro-active" : ""}`}
-                    style={{ width: `${speedPct}%` }}
-                  />
-                </div>
-              </div>
-
+              {/* Power output + nitro live in their own gauge cluster
+                  at the bottom-right (see PowerGaugeCluster). */}
               <MiniMap racers={racers} mapId={mapId} />
               </div>
             </div>
@@ -1627,6 +1615,28 @@ export function App() {
                 共 {racers.length} 位车手
               </p>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Bottom-right: power output + nitro needle gauges, separate
+          from the left cockpit. On touch devices the cluster floats
+          above the right-thumb steering pair (pointer-events-none, so
+          it can never swallow a steering finger) and shrinks so it
+          stays clear of the emoji column above it. */}
+      {!menuOpen && (
+        <div
+          className={`pointer-events-none absolute right-2.5 z-10 sm:right-3 ${
+            isTouch ? "bottom-safe-offset-28" : "bottom-safe-offset-3"
+          }`}
+        >
+          <div className="origin-bottom-right max-lg:landscape:scale-[0.74]">
+            <PowerGaugeCluster
+              power={powerValue}
+              boosting={!!hud?.boosting}
+              autoThrottle={showAutoThrottle}
+              compact={isTouch}
+            />
           </div>
         </div>
       )}
@@ -3260,6 +3270,231 @@ function RankBadge({ rank, large = false }: { rank: number; large?: boolean }) {
     >
       {rank}
     </span>
+  );
+}
+
+/** Point on a gauge dial: deg 0 = straight up, clockwise positive. */
+function gaugePoint(cx: number, cy: number, r: number, deg: number): [number, number] {
+  const rad = (deg * Math.PI) / 180;
+  return [cx + r * Math.sin(rad), cy - r * Math.cos(rad)];
+}
+
+function gaugeArc(cx: number, cy: number, r: number, startDeg: number, endDeg: number): string {
+  const [x1, y1] = gaugePoint(cx, cy, r, startDeg);
+  const [x2, y2] = gaugePoint(cx, cy, r, endDeg);
+  const large = endDeg - startDeg > 180 ? 1 : 0;
+  return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${large} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
+}
+
+/**
+ * One needle dial: 240° sweep (-120°..+120°), tick ring that lights up
+ * to the current value, gradient progress arc, red zone, and a needle
+ * whose CSS transition (spring overshoot, see theme.css) animates
+ * between the 10Hz HUD updates. While `flowing`, animated dashes run
+ * along the arc and a pulse ring glows behind the dial.
+ */
+function GaugeDial({
+  value,
+  label,
+  subLabel,
+  centerText,
+  centerTone,
+  gradientId,
+  stops,
+  flowing,
+  needleClassName,
+  showNumbers,
+  className,
+}: {
+  value: number;
+  label: string;
+  subLabel: string;
+  centerText: string;
+  centerTone: string;
+  gradientId: string;
+  stops: [string, string, string];
+  flowing: boolean;
+  needleClassName: string;
+  showNumbers: boolean;
+  className: string;
+}) {
+  const cx = 60;
+  const cy = 62;
+  const r = 46;
+  const arcLen = r * ((240 * Math.PI) / 180);
+  const v = Math.min(1, Math.max(0, value));
+  const needleDeg = -120 + v * 240;
+  return (
+    <svg viewBox="0 0 120 120" className={className} aria-hidden="true">
+      <defs>
+        <linearGradient id={gradientId} x1="0%" y1="100%" x2="100%" y2="0%">
+          <stop offset="0%" stopColor={stops[0]} />
+          <stop offset="55%" stopColor={stops[1]} />
+          <stop offset="100%" stopColor={stops[2]} />
+        </linearGradient>
+      </defs>
+      {flowing && (
+        <circle
+          cx={cx}
+          cy={cy}
+          r={54}
+          fill="none"
+          stroke="#b8f135"
+          strokeWidth="1.6"
+          className="race-gauge-pulse"
+        />
+      )}
+      {/* Track + red zone + value arc */}
+      <path d={gaugeArc(cx, cy, r, -120, 120)} fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="7" strokeLinecap="round" />
+      <path d={gaugeArc(cx, cy, r, 81.6, 120)} fill="none" stroke="rgba(255,90,42,0.5)" strokeWidth="7" strokeLinecap="round" />
+      <path
+        d={gaugeArc(cx, cy, r, -120, 120)}
+        fill="none"
+        stroke={`url(#${gradientId})`}
+        strokeWidth="7"
+        strokeLinecap="round"
+        strokeDasharray={arcLen}
+        strokeDashoffset={arcLen * (1 - v)}
+        className="race-gauge-arc"
+        style={flowing ? { filter: "drop-shadow(0 0 6px rgba(184,241,53,0.75))" } : undefined}
+      />
+      {flowing && (
+        <path
+          d={gaugeArc(cx, cy, r, -120, 120)}
+          fill="none"
+          stroke="rgba(255,255,255,0.85)"
+          strokeWidth="2.4"
+          strokeLinecap="round"
+          strokeDasharray="5 15"
+          className="race-gauge-flow"
+        />
+      )}
+      {/* Ticks: 13 over the sweep, lit up to the current value */}
+      {Array.from({ length: 13 }, (_, i) => {
+        const deg = -120 + i * 20;
+        const major = i % 3 === 0;
+        const [x1, y1] = gaugePoint(cx, cy, major ? 32 : 35, deg);
+        const [x2, y2] = gaugePoint(cx, cy, 39, deg);
+        const lit = i / 12 <= v + 0.001;
+        return (
+          <line
+            key={i}
+            x1={x1}
+            y1={y1}
+            x2={x2}
+            y2={y2}
+            stroke={lit ? "#f7f3e8" : "rgba(255,255,255,0.28)"}
+            strokeWidth={major ? 2.2 : 1.3}
+            strokeLinecap="round"
+            className="race-gauge-tick"
+          />
+        );
+      })}
+      {showNumbers &&
+        ([0, 50, 100] as const).map((n) => {
+          const [x, y] = gaugePoint(cx, cy, 25, -120 + (n / 100) * 240);
+          return (
+            <text
+              key={n}
+              x={x}
+              y={y + 2.5}
+              textAnchor="middle"
+              fontSize="7.5"
+              fontWeight="800"
+              fill="rgba(255,255,255,0.45)"
+              className="race-num"
+            >
+              {n}
+            </text>
+          );
+        })}
+      {/* Needle + hub */}
+      <g
+        className={needleClassName}
+        style={{ transform: `rotate(${needleDeg}deg)`, transformOrigin: `${cx}px ${cy}px` }}
+      >
+        <polygon
+          points={`${cx},${cy - 41} ${cx + 3.4},${cy} ${cx},${cy + 8} ${cx - 3.4},${cy}`}
+          fill="#f7f3e8"
+          stroke="rgba(7,19,29,0.45)"
+          strokeWidth="0.8"
+          strokeLinejoin="round"
+        />
+        <circle cx={cx} cy={cy - 34} r="2.1" fill={stops[2]} />
+      </g>
+      <circle cx={cx} cy={cy} r="6.5" fill="#0c1b28" stroke="rgba(255,255,255,0.55)" strokeWidth="1.6" />
+      <circle cx={cx} cy={cy} r="2.4" fill={stops[1]} />
+      {/* Readout under the hub */}
+      <text x={cx} y={89} textAnchor="middle" fontSize="17" fontWeight="900" fill={centerTone} className="race-num">
+        {centerText}
+      </text>
+      <text x={cx} y={102} textAnchor="middle" fontSize="10" fontWeight="900" letterSpacing="2" fill="rgba(255,255,255,0.82)">
+        {label}
+      </text>
+      <text x={cx} y={112} textAnchor="middle" fontSize="6.5" fontWeight="800" letterSpacing="2.4" fill="rgba(255,255,255,0.4)">
+        {subLabel}
+      </text>
+    </svg>
+  );
+}
+
+/**
+ * Bottom-right instrument cluster, separate from the left cockpit:
+ * big power-output dial + smaller nitro dial. Nitro has no tank in
+ * this game (hold to boost), so its needle swings to full while
+ * firing and rests at zero otherwise — the swing, flow dashes and
+ * pulse ring are the release animation.
+ */
+function PowerGaugeCluster({
+  power,
+  boosting,
+  autoThrottle,
+  compact,
+}: {
+  power: number;
+  boosting: boolean;
+  autoThrottle: boolean;
+  compact: boolean;
+}) {
+  const pct = Math.round(power * 100);
+  return (
+    <div
+      role="img"
+      aria-label={`动力输出 ${pct}%，氮气${boosting ? "释放中" : "待命"}${autoThrottle ? "，自动油门开" : ""}`}
+      className={`race-sheet race-panel-in relative overflow-hidden rounded-[1.25rem] px-2 pt-2.5 pb-1.5 transition-shadow duration-300 ${
+        boosting ? "shadow-[0_0_34px_rgba(184,241,53,0.4)]" : ""
+      }`}
+    >
+      <div className="race-checker absolute inset-x-0 top-0 h-1 opacity-80" />
+      <div className="flex items-end gap-1">
+        <GaugeDial
+          value={power}
+          label="动力输出"
+          subLabel={autoThrottle ? "AUTO THROTTLE" : "OUTPUT"}
+          centerText={`${pct}%`}
+          centerTone={boosting ? "#d8ff8a" : "#ffffff"}
+          gradientId="race-gauge-power"
+          stops={["#45ddff", "#b8f135", "#ff5a2a"]}
+          flowing={boosting}
+          needleClassName="race-gauge-needle"
+          showNumbers
+          className={compact ? "block h-24 w-24" : "block h-32 w-32 sm:h-36 sm:w-36"}
+        />
+        <GaugeDial
+          value={boosting ? 0.96 : 0}
+          label="氮气"
+          subLabel="N₂O NITRO"
+          centerText={boosting ? "释放中" : "待命"}
+          centerTone={boosting ? "#b8f135" : "rgba(255,255,255,0.55)"}
+          gradientId="race-gauge-nitro"
+          stops={["#2ec4b6", "#b8f135", "#ffc93c"]}
+          flowing={boosting}
+          needleClassName="race-gauge-needle-nitro"
+          showNumbers={false}
+          className={compact ? "block h-[4.25rem] w-[4.25rem]" : "block h-[5.5rem] w-[5.5rem] sm:h-24 sm:w-24"}
+        />
+      </div>
+    </div>
   );
 }
 
