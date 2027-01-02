@@ -200,14 +200,81 @@ export const CARS: CarSpec[] = [
   },
 ];
 
-/** Resolve a stored / remote car id. The retired Simon old-school car
- *  maps to the Fangchengbao Leopard 5 that replaced it in the garage. */
+/** THE wire table for car identity — the single source of truth every
+ *  channel must agree on. The index is the WT datagram `carIdx`; the
+ *  name is what the WS JSON state / identity event carries and what the
+ *  Go sync server stores (`cars` in sync-server/main.go MUST match this
+ *  list byte for byte, same order). Three of the names are shorter than
+ *  the garage ids (qin/song/yuan vs qinplus/songplus/yuanplus) — that
+ *  mismatch is exactly what used to desync cars between WT and WS
+ *  viewers: a WS driver sent "qinplus", the server's WT snapshot lookup
+ *  missed and broadcast carIdx 0 (Simon), while a WT driver was stored
+ *  as "qin", which WS viewers could not resolve and rendered as the
+ *  fallback Seal. The table is append-only: never reorder or rename an
+ *  entry, new cars go on the tail (yangwangu9/shark were appended as
+ *  8/9 — the server table missing them made those drivers show as
+ *  Simon/stale to everyone else). */
+export const WIRE_CARS = [
+  "simon",
+  "seal",
+  "han",
+  "qin",
+  "song",
+  "yuan",
+  "seagull",
+  "fangchengbao",
+  "yangwangu9",
+  "shark",
+] as const;
+
+export type WireCarName = (typeof WIRE_CARS)[number];
+
+const WIRE_BY_ID: Record<CarId, WireCarName> = {
+  simon: "simon",
+  fangchengbao: "fangchengbao",
+  shark: "shark",
+  seal: "seal",
+  han: "han",
+  qinplus: "qin",
+  songplus: "song",
+  yuanplus: "yuan",
+  seagull: "seagull",
+  yangwangu9: "yangwangu9",
+};
+
+const ID_BY_WIRE: Record<string, CarId> = Object.fromEntries(
+  Object.entries(WIRE_BY_ID).map(([id, wire]) => [wire, id as CarId]),
+);
+
+/** Garage id -> wire name for WS JSON (state + identity events). */
+export function wireCarName(id: string | null | undefined): WireCarName {
+  return WIRE_BY_ID[resolveCarId(id)];
+}
+
+/** Garage id -> WT datagram carIdx. */
+export function wireCarIndex(id: string | null | undefined): number {
+  return WIRE_CARS.indexOf(wireCarName(id));
+}
+
+/** WT datagram carIdx -> garage id; null for an index this build does
+ *  not know (a newer client's car) so the caller can keep the last
+ *  known identity instead of silently substituting another car. */
+export function carIdFromWireIndex(index: number): CarId | null {
+  const wire = WIRE_CARS[index];
+  return wire ? (ID_BY_WIRE[wire] ?? null) : null;
+}
+
+/** Resolve a stored / remote car id. Accepts garage ids, wire names
+ *  (qin/song/yuan from the sync server) and the retired Simon
+ *  old-school car, which maps to the Fangchengbao Leopard 5 that
+ *  replaced it in the garage. */
 export function resolveCarId(
   id: string | null | undefined,
   fallback: CarId = "simon",
 ): CarId {
   if (id === "simon-old") return "fangchengbao";
-  return id && isCarId(id) ? id : fallback;
+  if (id && isCarId(id)) return id;
+  return (id && ID_BY_WIRE[id]) || fallback;
 }
 
 export function carById(id: string | null | undefined): CarSpec {

@@ -179,17 +179,17 @@ class OverlayBoundary extends Component<
   { children: ReactNode },
   { failed: boolean }
 > {
-  state = { failed: false };
+  override state = { failed: false };
 
   static getDerivedStateFromError(): { failed: boolean } {
     return { failed: true };
   }
 
-  componentDidCatch(err: unknown): void {
+  override componentDidCatch(err: unknown): void {
     console.error("overlay render failed", err);
   }
 
-  render(): ReactNode {
+  override render(): ReactNode {
     if (!this.state.failed) return this.props.children;
     return (
       <div className="absolute inset-x-0 bottom-0 z-50 flex justify-center p-3 pb-safe-offset-24">
@@ -806,6 +806,11 @@ export function App() {
   useEffect(() => {
     const name = nickname.trim() || fallbackNicknameRef.current;
     gameRef.current?.setIdentity(name, color, carId);
+    // Announce car + paint on the reliable channel (stored by RaceNet
+    // and re-sent on welcome if not connected yet), so the room sees
+    // the right car in the lobby immediately — not the join default,
+    // and not only after position sync opens.
+    netRef.current?.sendIdentity(carId, color);
     save("race-nickname", name);
     save("race-nickname-migrated", "1");
     save("race-car", carId);
@@ -907,6 +912,16 @@ export function App() {
           ),
         );
       },
+      // Reliable car/paint announcement: lobby row and the 3D remote
+      // car update at once, whichever channel carries positions.
+      onIdentity: (id, car, color) => {
+        syncLobbyPlayers(
+          lobbyPlayersRef.current.map((pl) =>
+            pl.id === id ? { ...pl, car, color } : pl,
+          ),
+        );
+        gameRef.current?.setRemoteIdentity(id, car, color);
+      },
       onMap: (_id, map) => {
         // Never rebuild the world under a running race: a map event
         // arriving mid-race (host reconnect re-publishing, replay) is
@@ -939,6 +954,9 @@ export function App() {
       },
     });
     netRef.current = net;
+    // Seed own identity so the welcome handler can announce it the
+    // moment a room connection lands.
+    net.sendIdentity(identityRef.current.carId, identityRef.current.color);
     // No connection until the player picks a room and joins it — while
     // choosing a car they are not in any room yet, and the send loop
     // skips building state fields entirely until connected.
@@ -2940,6 +2958,7 @@ export function App() {
               <p>撞到其他车会互相弹开，真人碰撞由服务器统一结算冲量，两边效果一致；山地赛道双侧全程护栏、平地弯道外侧护栏，撞上会刮擦减速但不会掉下去，草地也会减速。</p>
               <p>画质在选车面板切换（流畅 / 均衡 / 精致），帧率持续偏低会自动降一档。渲染优先 WebGPU，浏览器不支持时自动切 WebGL，状态栏会标明当前后端。</p>
               <p>物理由 Rapier WASM 驱动（车辆悬挂、车车与障碍物刚体碰撞），该引擎让游戏包体积增加了约 4.2MB；加载失败时自动回退手写物理，状态栏会标明当前物理后端。</p>
+              <p>Simon 小车模型缓存在浏览器 IndexedDB 里，每次打开只向服务器确认版本（没变就不重复下载 237KB），模型更新后所有人都会拿到同一版；其他车型是程序化建模、开局已预热。车型与车色走可靠通道同步，大厅里就能看到每个人真实的车。</p>
             </div>
             <button
               type="button"
@@ -3186,6 +3205,17 @@ function StatusCard({
           {
             text: `${hud.pixelRatio}x · MSAA${hud.msaa ? "开" : "关"}${hud.shadowMap > 0 ? ` · 阴影${hud.shadowMap}` : ""}`,
             color: "border-white/18 bg-white/9 text-white/88",
+          },
+          {
+            text:
+              hud.modelCache === "indexeddb"
+                ? "模型缓存·IDB"
+                : hud.modelCache === "network"
+                  ? "模型已缓存"
+                  : hud.modelCache === "unavailable"
+                    ? "模型直连"
+                    : "模型加载中",
+            color: "border-[#b8f135]/40 bg-[#b8f135]/14 text-[#dcffa3]",
           },
         ]
       : [];

@@ -25,7 +25,8 @@ import {
   track,
   type MapId,
 } from "./track";
-import { carById, resolveCarId, type CarId } from "./cars";
+import { CARS, carById, resolveCarId, type CarId } from "./cars";
+import { evictCachedModel, loadModelBytes } from "./modelCache";
 import type { Prop, PropField, PropKind } from "./props";
 
 function lambert(color: number, flat = true): THREE.MeshLambertMaterial {
@@ -2865,9 +2866,29 @@ function loadSimonTemplate(carId: CarId): Promise<THREE.Group> {
   let pending = simonTemplates.get(carId);
   if (!pending) {
     const spec = carById(carId);
-    pending = new GLTFLoader()
-      .loadAsync(spec.glb!)
-      .then((gltf) => buildSimonTemplate(gltf.scene, spec.length, carId));
+    const url = spec.glb!;
+    // Bytes come through the IndexedDB model cache (conditional
+    // revalidation on every load, so a replaced model file reaches
+    // every player instead of hiding behind the host's 7-day HTTP
+    // cache). If cached bytes ever fail to parse, evict them and
+    // refetch once before giving up to the caller's retry loop.
+    pending = (async () => {
+      const loader = new GLTFLoader();
+      const first = await loadModelBytes(url);
+      try {
+        const gltf = await loader.parseAsync(first.bytes, "");
+        return buildSimonTemplate(gltf.scene, spec.length, carId);
+      } catch (err) {
+        // Only cached bytes get the evict-and-refetch treatment; a
+        // fresh download that fails to parse is a real error for the
+        // caller's retry loop, not a cache problem.
+        if (first.source !== "indexeddb") throw err;
+        await evictCachedModel(url);
+        const { bytes } = await loadModelBytes(url, { bypassCache: true });
+        const gltf = await loader.parseAsync(bytes, "");
+        return buildSimonTemplate(gltf.scene, spec.length, carId);
+      }
+    })();
     // A failed load may succeed later (network back); don't cache rejection.
     pending.catch(() => simonTemplates.delete(carId));
     simonTemplates.set(carId, pending);
@@ -2877,9 +2898,35 @@ function loadSimonTemplate(carId: CarId): Promise<THREE.Group> {
 
 /** Start fetching the Simon GLB early (engine construction) so the
     garage preview shows the real car immediately instead of waiting
-    on the network after the player picks it. */
+    on the network after the player picks it. With the IndexedDB cache
+    warm this is a 304 revalidation plus a local read. */
 export function preloadSimonCar(): void {
   void loadSimonTemplate("simon").catch(() => undefined);
+}
+
+/** Warm every car model up front: the Simon GLB via the IndexedDB
+    cache, and the procedural cars' shared geometries / wheel patterns
+    built during idle time. A remote player spawning mid-race then
+    never pays a first-build hitch (or a model download) at the exact
+    moment their car should appear — the visual is ready the frame
+    their identity is known. */
+export function preloadCarModels(): void {
+  preloadSimonCar();
+  const warm = () => {
+    for (const spec of CARS) {
+      if (spec.glb) continue;
+      proceduralGeos(spec.id);
+      wheelPatternMaterial(spec.id);
+      wheelPatternPairGeo(spec.id);
+    }
+  };
+  const ric = (
+    window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void;
+    }
+  ).requestIdleCallback;
+  if (ric) ric(warm, { timeout: 3000 });
+  else window.setTimeout(warm, 600);
 }
 
 // ---- createCar ---------------------------------------------------------------------

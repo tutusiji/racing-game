@@ -35,7 +35,35 @@ const maxPerRoom = 16
 var colors = []string{"#ff6b5e", "#ffd166", "#4da653", "#4dabf7", "#c39bd3", "#ff8fab", "#ffa94d", "#63e6be",
 	"#748ffc", "#f783ac", "#a9e34b", "#3bc9db", "#e599f7", "#ffc078", "#69db7c", "#91a7ff"}
 
-var cars = []string{"simon", "seal", "han", "qin", "song", "yuan", "seagull", "fangchengbao"}
+// 车型线缆表：下标 = WT 数据报 carIdx，名字 = WS JSON 的 car 字段。
+// 必须与客户端 cars.ts 的 WIRE_CARS 逐字一致、同序，只许尾部追加。
+// 此前这里只有 8 辆、缺 yangwangu9(8)/shark(9)：WT 上报的下标 8/9 被
+// 直接丢弃（车型停在默认 simon），WS 上报的字符串查表失败广播成
+// carIdx 0，于是不同通道的用户看到同一玩家是不同的车。
+var cars = []string{"simon", "seal", "han", "qin", "song", "yuan", "seagull", "fangchengbao", "yangwangu9", "shark"}
+
+// canonicalCar 把客户端上报的车型归一化为线缆名。老客户端 WS state
+// 发的是车库 id（qinplus/songplus/yuanplus），不归一化的话 WT 快照
+// 查表失败会把秦/宋/元广播成 simon。未知车型返回 ok=false，调用方
+// 保留原值，绝不存垃圾字符串进快照。
+func canonicalCar(s string) (string, bool) {
+	switch s {
+	case "qinplus":
+		s = "qin"
+	case "songplus":
+		s = "song"
+	case "yuanplus":
+		s = "yuan"
+	case "simon-old":
+		s = "fangchengbao"
+	}
+	for _, c := range cars {
+		if c == s {
+			return s, true
+		}
+	}
+	return "", false
+}
 
 var hexColorRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
@@ -398,8 +426,8 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 			if m.Lap != nil {
 				p.Lap = *m.Lap
 			}
-			if m.Car != "" {
-				p.Car = truncate(m.Car, 24)
+			if car, ok := canonicalCar(m.Car); ok {
+				p.Car = car
 			}
 			if hexColorRe.MatchString(m.Color) {
 				p.Color = m.Color
@@ -418,6 +446,21 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 				p.Ready = *m.Ready
 				hub.mu.Unlock()
 				hub.broadcast(roomName, map[string]any{"t": "ready", "id": id, "ready": *m.Ready}, -1)
+			}
+		case "identity":
+			// 车型+车色是身份数据不是位置数据：低频、必须全员一致，
+			// 走 WS 可靠通道。存到玩家身上（后来者的 welcome 直接
+			// 带正确车型，不再是加入默认 simon），并广播给其他人；
+			// 大厅单人等待、位置同步闸门关闭时也能同步换车。
+			if car, ok := canonicalCar(m.Car); ok {
+				hub.mu.Lock()
+				p.Car = car
+				if hexColorRe.MatchString(m.Color) {
+					p.Color = m.Color
+				}
+				color := p.Color
+				hub.mu.Unlock()
+				hub.broadcast(roomName, map[string]any{"t": "identity", "id": id, "car": car, "color": color}, id)
 			}
 		case "map":
 			if m.Map != "" && hub.isHost(roomName, id) {

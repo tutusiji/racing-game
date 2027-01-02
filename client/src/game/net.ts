@@ -6,6 +6,16 @@
 //   server -> {t:'join', player} / {t:'leave', id}
 //   client -> {t:'ready', ready}; server broadcasts {t:'ready', id, ready};
 //   snapshot/welcome players also carry `ready`
+//   client -> {t:'identity', car, color}; server stores it on the
+//             player and broadcasts {t:'identity', id, car, color} to
+//             the others. Car model + paint are identity, not position
+//             data: they change rarely and must never diverge between
+//             viewers, so they ride the reliable channel (sent on
+//             welcome/reconnect and on every garage change, even while
+//             the bandwidth gate keeps position sync off) and override
+//             whatever carIdx/color a position snapshot carries. The
+//             60Hz state packets still repeat car/color as a fallback
+//             for older servers that do not relay identity.
 //   host -> {t:'map', map}; server broadcasts {t:'map', id, map}
 //   client -> {t:'start', map}; server broadcasts {t:'start', id, ts, map}
 //   to the whole room (sender included) — everyone enters the countdown
@@ -86,6 +96,13 @@ export interface NetPlayer {
 
 import type { MapId } from "./track";
 import type { AuthoritativeHit, HitReport } from "./engine";
+import {
+  carIdFromWireIndex,
+  resolveCarId,
+  wireCarIndex,
+  wireCarName,
+  type CarId,
+} from "./cars";
 
 export type { MapId };
 export type { AuthoritativeHit, HitReport };
@@ -106,6 +123,10 @@ export interface NetCallbacks {
   onJoin: (player: NetPlayer) => void;
   onLeave: (id: string) => void;
   onReady: (id: string, ready: boolean) => void;
+  /** A player's car model / paint, from the reliable identity channel.
+      Fires on join-time announcement and every garage change, in the
+      lobby and mid-race alike; `car` is already a garage CarId. */
+  onIdentity: (id: string, car: CarId, color: string) => void;
   onMap: (id: string, map: MapId) => void;
   /** map null when the start broadcast carried no valid map: keep the
       locally known room map instead of forcing classic. */
@@ -152,22 +173,10 @@ const WT_MAX_CONSECUTIVE_FAILURES = 5;
 const WT_SEND_INTERVAL_MS = 1000 / 60;
 const WS_SEND_INTERVAL_MS = 1000 / 50;
 
-/** Wire order for carIdx. The protocol names are simon/seal/han/qin/
- *  song/yuan/seagull/fangchengbao/yangwangu9/shark; qin/song/yuan are the
- *  garage ids qinplus/songplus/yuanplus here. Only the index crosses
- *  the wire; unknown indices from newer clients fall back safely. */
-const WT_CARS = [
-  "simon",
-  "seal",
-  "han",
-  "qinplus",
-  "songplus",
-  "yuanplus",
-  "seagull",
-  "fangchengbao",
-  "yangwangu9",
-  "shark",
-] as const;
+/** Car identity on the wire (WT carIdx + WS car name) comes from the
+ *  single WIRE_CARS table in cars.ts — do not redefine the order here.
+ *  A second copy of the table is how WT and WS viewers ended up
+ *  rendering different cars for the same player. */
 
 // Minimal WebTransport surface (not in the ES2022 DOM lib yet).
 interface WtDatagramWriter {
@@ -219,6 +228,18 @@ export class RaceNet {
   /** Roster by id from WS welcome/join/leave/snapshot; supplies the
       nicknames the binary WT snapshot does not carry. */
   private roster = new Map<string, NetPlayer>();
+  /** Own car model + paint, announced over the reliable identity
+      channel on welcome/reconnect and on every garage change. Kept
+      across reconnects so a dropped socket re-announces itself. */
+  private ownIdentity: { car: CarId; color: string } | null = null;
+  /** Identity last actually sent on the current WS session, so the
+      garage effect firing repeatedly does not spam the room. Reset
+      whenever the socket is torn down. */
+  private sentIdentity: { car: CarId; color: string } | null = null;
+  /** Other players' identities from the reliable channel. These win
+      over the carIdx/color repeated in position snapshots: identity
+      is must-not-diverge data, snapshots are best-effort. */
+  private identityById = new Map<string, { car: CarId; color: string }>();
 
   // WebTransport state. wtGen invalidates async work from a torn-down
   // session (reconnect, leave, fallback) so stale loops can't revive it.
@@ -337,7 +358,15 @@ export class RaceNet {
       return;
     }
     this.ws!.send(
-      JSON.stringify({ t: "state", ...fields, flags: fields.boosting ? 1 : 0 }),
+      JSON.stringify({
+        t: "state",
+        ...fields,
+        // Wire name (qin, not qinplus): the server stores this string
+        // and looks it up in its car table to build WT snapshots, so
+        // it must be the table's spelling, not the garage id.
+        car: wireCarName(fields.car),
+        flags: fields.boosting ? 1 : 0,
+      }),
     );
   }
 
@@ -353,6 +382,22 @@ export class RaceNet {
     if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ t: "ready", ready }));
     }
+  }
+
+  /** Announce own car model + paint on the reliable WS channel.
+      Stored even while disconnected (the welcome handler re-sends it
+      on connect/reconnect) and deduped per session. This is what
+      makes the lobby show the right car immediately — before the
+      bandwidth gate opens position sync, and regardless of whether
+      each viewer happens to be on WT or WS. An older server that does
+      not relay identity simply ignores the message; the car/color
+      repeated in state packets still covers that case. */
+  sendIdentity(car: CarId, color: string): void {
+    this.ownIdentity = { car, color };
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    if (this.sentIdentity?.car === car && this.sentIdentity?.color === color) return;
+    this.sentIdentity = { car, color };
+    this.ws.send(JSON.stringify({ t: "identity", car: wireCarName(car), color }));
   }
 
   /** Host-only map pick; the server broadcasts it to the room. */
@@ -434,6 +479,11 @@ export class RaceNet {
     this.setSyncActive(false);
     this.teardownWt();
     this.roster.clear();
+    // Player ids are per-connection; identities from the old session
+    // must not leak onto whoever gets those ids next. Own identity is
+    // kept and re-announced on the next welcome.
+    this.identityById.clear();
+    this.sentIdentity = null;
     if (this.ws) {
       this.ws.onopen = null;
       this.ws.onmessage = null;
@@ -494,12 +544,24 @@ export class RaceNet {
     };
   }
 
+  /** Reliable identity wins over snapshot-carried car/color. */
+  private applyIdentity(players: NetPlayer[]): NetPlayer[] {
+    for (const p of players) {
+      const ident = this.identityById.get(p.id);
+      if (ident) {
+        p.car = ident.car;
+        p.color = ident.color;
+      }
+    }
+    return players;
+  }
+
   private dispatch(msg: Record<string, unknown>): void {
     switch (msg.t) {
       case "welcome": {
         this.selfId = String(msg.id ?? "");
         this.attempts = 0;
-        const players = asPlayers(msg.players);
+        const players = this.applyIdentity(asPlayers(msg.players));
         this.roster = new Map(players.map((p) => [p.id, p]));
         this.cb.onStatus("connected");
         this.cb.onWelcome(
@@ -510,6 +572,13 @@ export class RaceNet {
           performance.now(),
           validMapId(msg.map),
         );
+        // Announce car model + paint right away: the server stores it
+        // for future joiners' welcome lists and broadcasts it to the
+        // room, so nobody has to guess from the join default (Simon)
+        // or wait for position sync to open.
+        if (this.ownIdentity) {
+          this.sendIdentity(this.ownIdentity.car, this.ownIdentity.color);
+        }
         // WS session established. Position sync (WT upgrade + state
         // reports) only starts if someone else is already here; a
         // solo lobby stays silent until a second player joins.
@@ -517,7 +586,7 @@ export class RaceNet {
         break;
       }
       case "snapshot": {
-        const players = asPlayers(msg.players);
+        const players = this.applyIdentity(asPlayers(msg.players));
         for (const p of players) this.roster.set(p.id, p);
         // A snapshot can reveal players the welcome list missed
         // (e.g. it excluded self); re-check the gate.
@@ -530,7 +599,7 @@ export class RaceNet {
         break;
       }
       case "join": {
-        const [player] = asPlayers([msg.player]);
+        const [player] = this.applyIdentity(asPlayers([msg.player]));
         if (player) {
           this.roster.set(player.id, player);
           this.cb.onJoin(player);
@@ -542,6 +611,7 @@ export class RaceNet {
       case "leave": {
         const id = String(msg.id ?? "");
         this.roster.delete(id);
+        this.identityById.delete(id);
         this.cb.onLeave(id);
         // Back to one player: sync switches off again.
         this.updateSyncGate();
@@ -553,6 +623,23 @@ export class RaceNet {
         const known = this.roster.get(id);
         if (known) known.ready = ready;
         this.cb.onReady(id, ready);
+        break;
+      }
+      case "identity": {
+        const id = String(msg.id ?? "");
+        if (!id || id === this.selfId) break;
+        const car = resolveCarId(typeof msg.car === "string" ? msg.car : null, "seal");
+        const color =
+          typeof msg.color === "string" && /^#[0-9a-fA-F]{6}$/.test(msg.color)
+            ? msg.color
+            : (this.roster.get(id)?.color ?? "#888888");
+        this.identityById.set(id, { car, color });
+        const known = this.roster.get(id);
+        if (known) {
+          known.car = car;
+          known.color = color;
+        }
+        this.cb.onIdentity(id, car, color);
         break;
       }
       case "map": {
@@ -709,11 +796,17 @@ export class RaceNet {
       const id = String(view.getUint32(off, true));
       const known = this.roster.get(id);
       const carIdx = view.getUint8(off + 29);
+      // Reliable identity first; then the datagram's carIdx via the
+      // shared wire table; an unknown index (newer client's car) keeps
+      // the last known model instead of substituting a different one.
+      const ident = this.identityById.get(id);
       const player: NetPlayer = {
         id,
         name: known?.name ?? "车手",
-        color: rgbHex(view.getUint8(off + 30), view.getUint8(off + 31), view.getUint8(off + 32)),
-        car: WT_CARS[carIdx] ?? known?.car ?? "seal",
+        color:
+          ident?.color ??
+          rgbHex(view.getUint8(off + 30), view.getUint8(off + 31), view.getUint8(off + 32)),
+        car: ident?.car ?? carIdFromWireIndex(carIdx) ?? known?.car ?? "seal",
         x: view.getFloat32(off + 4, true),
         y: view.getFloat32(off + 8, true),
         z: view.getFloat32(off + 12, true),
@@ -750,8 +843,7 @@ export class RaceNet {
     view.setFloat32(21, fields.speed, true);
     view.setUint8(25, Math.min(255, Math.max(0, Math.round(fields.lap))));
     view.setFloat32(26, fields.progress, true);
-    const carIdx = WT_CARS.indexOf(fields.car as (typeof WT_CARS)[number]);
-    view.setUint8(30, carIdx >= 0 ? carIdx : 0);
+    view.setUint8(30, wireCarIndex(fields.car));
     const [r, g, b] = hexRgb(fields.color);
     view.setUint8(31, r);
     view.setUint8(32, g);
@@ -861,7 +953,9 @@ function asPlayers(value: unknown): NetPlayer[] {
       id: String(p.id ?? ""),
       name: String(p.name ?? "车手"),
       color: typeof p.color === "string" && /^#[0-9a-fA-F]{6}$/.test(p.color) ? p.color : "#888888",
-      car: typeof p.car === "string" ? p.car : "seal",
+      // Server sends wire names (qin/song/yuan); normalize to the
+      // garage CarId here so every downstream consumer sees one form.
+      car: resolveCarId(typeof p.car === "string" ? p.car : null, "seal"),
       x: num(p.x),
       y: num(p.y),
       z: num(p.z),

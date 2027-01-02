@@ -31,7 +31,8 @@ import {
 } from "./track";
 
 export type { MapId };
-import { buildWorld, createCar, preloadSimonCar, setMaxAnisotropy, type CarVisual, type World } from "./world";
+import { buildWorld, createCar, preloadCarModels, setMaxAnisotropy, type CarVisual, type World } from "./world";
+import { modelCacheStats, type ModelCacheSource } from "./modelCache";
 import { carById, carPhysics, resolveCarId, type CarId } from "./cars";
 import { PropField, type PropCarInput } from "./props";
 import { RapierPhysics } from "./rapier";
@@ -140,6 +141,10 @@ export interface HudState {
       the hand-written arcade physics while Rapier loads / if the WASM
       module fails (the Rapier package adds ~4.2MB raw to the bundle). */
   physics: "rapier" | "arcade";
+  /** Simon GLB model-cache outcome: served from IndexedDB, downloaded
+      (and cached), direct download because IndexedDB is unavailable,
+      or still loading. Shown as a status chip. */
+  modelCache: ModelCacheSource | "loading";
 }
 
 /** Render quality tiers. Antialiasing is a context-creation attribute, so
@@ -530,9 +535,12 @@ export class Game {
   constructor(container: HTMLElement, cb: GameCallbacks) {
     this.container = container;
     this.cb = cb;
-    // Fetch the Simon GLB in parallel with renderer setup so the
-    // garage preview never waits on it (it has no stand-in model).
-    preloadSimonCar();
+    // Warm every car model in parallel with renderer setup: the Simon
+    // GLB through the IndexedDB cache (garage preview never waits on
+    // the network; it has no stand-in model) and the procedural cars'
+    // shared geometries at idle, so a remote player spawning mid-race
+    // renders the right car the same frame their identity arrives.
+    preloadCarModels();
     const grid = track.at(GRID_S);
     this.x = grid.x + grid.nx * HUMAN_GRID_LATERAL;
     this.z = grid.z + grid.nz * HUMAN_GRID_LATERAL;
@@ -1106,27 +1114,7 @@ export class Game {
         }
       }
       car.state = p;
-      // Paint comes straight from the snapshot's color (the paint that
-      // player picked). A color-only change repaints the existing model
-      // in place, immediately; only a car-model change rebuilds it.
-      if (p.car !== car.rawCarId) {
-        car.rawCarId = p.car;
-        car.resolvedCarId = resolveCarId(p.car, "seal");
-      }
-      if (car.visual && this.scene && car.resolvedCarId !== car.visualCarId) {
-        this.scene.remove(car.visual.group);
-        car.visual.dispose();
-        car.visual = null;
-        this.ensureRemoteVisual(car);
-      } else if (car.visual && p.color !== car.visualColor) {
-        car.visual.setColor(p.color);
-        car.visualColor = p.color;
-      }
-      if (car.visual && (p.nickname !== car.plateName || p.color !== car.plateColor)) {
-        car.plateName = p.nickname;
-        car.plateColor = p.color;
-        car.visual.setName(p.nickname, p.color);
-      }
+      this.syncRemoteVisual(car);
       if (p.hornAt > car.lastHornAt) {
         car.lastHornAt = p.hornAt;
         car.bubbleUntil = performance.now() + 1600;
@@ -1161,6 +1149,46 @@ export class Game {
         if (car.visual) car.visual.group.visible = car.active;
       }
     }
+  }
+
+  /** Bring a remote car's visual in line with its latest state:
+      model rebuild only on a car change, repaint in place on a
+      color-only change, name plate redraw only when it differs. */
+  private syncRemoteVisual(car: RemoteCar): void {
+    const p = car.state;
+    if (p.car !== car.rawCarId) {
+      car.rawCarId = p.car;
+      car.resolvedCarId = resolveCarId(p.car, "seal");
+    }
+    if (car.visual && this.scene && car.resolvedCarId !== car.visualCarId) {
+      this.scene.remove(car.visual.group);
+      car.visual.dispose();
+      car.visual = null;
+      this.ensureRemoteVisual(car);
+    } else if (car.visual && p.color !== car.visualColor) {
+      car.visual.setColor(p.color);
+      car.visualColor = p.color;
+    }
+    if (car.visual && (p.nickname !== car.plateName || p.color !== car.plateColor)) {
+      car.plateName = p.nickname;
+      car.plateColor = p.color;
+      car.visual.setName(p.nickname, p.color);
+    }
+  }
+
+  /** Car model + paint from the reliable identity channel. Applies
+      immediately — in the lobby before position sync opens, and
+      mid-race without waiting for the next snapshot — so every viewer
+      renders the same car for a player regardless of WT/WS channel.
+      A player not yet in the remotes table (identity beat their first
+      snapshot) is covered by the net layer's identity override on
+      that snapshot. */
+  setRemoteIdentity(playerId: string, carId: CarId, color: string): void {
+    const car = this.remotes.get(playerId);
+    if (!car) return;
+    car.state.car = carId;
+    car.state.color = color;
+    this.syncRemoteVisual(car);
   }
 
   /** Bubble + sound for a remote player's emote (via WebSocket event). */
@@ -3293,6 +3321,7 @@ export class Game {
       shadowMap: this.shadowMapOn ? QUALITY_TIERS[this.quality].shadowMap : 0,
       backend: this.mode === "3d" ? this.backend : null,
       physics: this.rapier ? "rapier" : "arcade",
+      modelCache: modelCacheStats().source,
     };
   }
 
