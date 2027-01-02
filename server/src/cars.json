@@ -1,0 +1,615 @@
+{
+  "schemaVersion": 1,
+  "cars": [
+    {
+      "id": "simon",
+      "wireName": "simon",
+      "wireIndex": 0,
+      "sortOrder": 0,
+      "name": "Simon 小车",
+      "brand": "Bruno Simon folio",
+      "tagline": "原版小车本车，转向贼灵，弯道小王子",
+      "wheel": "五芒星",
+      "wheelPattern": "pentagram",
+      "colors": [
+        {
+          "name": "活力橙",
+          "hex": "#ff7a3c"
+        },
+        {
+          "name": "天空蓝",
+          "hex": "#3ca9e8"
+        },
+        {
+          "name": "柠檬黄",
+          "hex": "#ffc93c"
+        },
+        {
+          "name": "薄荷绿",
+          "hex": "#4fd8a5"
+        }
+      ],
+      "perf": {
+        "top": 6,
+        "accel": 7,
+        "handling": 9
+      },
+      "length": 3.55,
+      "glb": "https://tuziki.com/race-assets/default.glb",
+      "body": {
+        "convertible": false,
+        "suv": false,
+        "hatchback": false,
+        "trimKit": "simon"
+      },
+      "shape": {
+        "length": 3.55,
+        "width": 1.94,
+        "clearance": 0.74,
+        "bodyTop": 1.34,
+        "hoodY": 1.28,
+        "noseDrop": 0.1,
+        "cabinFront": 0.62,
+        "cabinRear": -0.95,
+        "roofY": 1.98,
+        "rearGlass": 0.3,
+        "roofRails": false,
+        "offroad": false,
+        "pickup": false,
+        "wheelR": 0.53,
+        "wheelbase": 2.35,
+        "nameY": 3.05,
+        "exhaustY": 1.62
+      }
+    },
+    {
+      "id": "fangchengbao",
+      "wireName": "fangchengbao",
+      "wireIndex": 7,
+      "sortOrder": 1,
+      "name": "方程豹豹5",
+      "brand": "方程豹 · 硬派越野",
+      "tagline": "方盒子硬派越野，外挂备胎，烂路也能冲",
+      "wheel": "齿轮",
+      "wheelPattern": "gear",
+      "colors": [
+        {
+          "name": "瓦特纳蓝",
+          "hex": "#35566b"
+        },
+        {
+          "name": "雪域白",
+          "hex": "#eef2f4"
+        },
+        {
+          "name": "极夜黑",
+          "hex": "#23262b"
+        },
+        {
+          "name": "沙漠黄",
+          "hex": "#c8a15a"
+        }
+      ],
+      "perf": {
+        "top": 7,
+        "accel": 8,
+        "handling": 6
+      },
+      "length": 4.05,
+      "glb": null,
+      "body": {
+        "convertible": false,
+        "suv": false,
+        "hatchback": false,
+        "trimKit": "fangchengbao"
+      },
+      "shape": {
+        "length": 4.05,
+        "width": 1.95,
+        "clearance": 0.36,
+        "bodyTop": 1.1,
+        "hoodY": 1.06,
+        "noseDrop": 0.04,
+        "cabinFront": 0.92,
+        "cabinRear": -1.62,
+        "roofY": 1.74,
+        "rearGlass": 0.12,
+        "roofRails": true,
+        "offroad": true,
+        "pickup": false,
+        "wheelR": 0.52,
+        "wheelbase": 2.65,
+        "nameY": 2.6,
+        "exhaustY": null
+      }
+    },
+    {
+      "id": "shark",
+      "wireName": "shark",
+      "wireIndex": 9,
+      "sortOrder": 2,
+      "name": "方程豹鲨鱼",
+      "brand": "方程豹 · 新能源皮卡",
+      "tagline": "橙红方正皮卡，贯穿灯带加货斗，拉货也拉风",
+      "wheel": "鲨齿",
+      "wheelPattern": "sharkfin",
+      "colors": [
+        {
+          "name": "鲨鱼橙红",
+          "hex": "#f04a24"
+        },
+        {
+          "name": "雪域白",
+          "hex": "#eef2f4"
+        },
+        {
+          "name": "极夜黑",
+          "hex": "#23262b"
+        },
+        {
+          "name": "深海蓝",
+          "hex": "#1e4a6b"
+        }
+      ],
+      "perf": {
+        "top": 8,
+        "accel": 8,
+        "handling": 6
+      },
+      "length": 4.45,
+      "glb": null,
+      "body": {
+        "convertible": false,
+        "suv": false,
+        "hatchback": false,
+        "trimKit": "shark"
+      },
+      "shape": {
+        "length": 4.45,
+        "width": 2,
+        "clearance": 0.34,
+        "bodyTop": 1.12,
+        "hoodY": 1.08,
+        "noseDrop": 0.05,
+        "cabinFront": 0.85,
+        "cabinRear": -0.55,
+        "roofY": 1.78,
+        "rearGlass": 0.14,
+        "roofRails": true,
+        "offroad": false,
+        "pickup": true,
+        "wheelR": 0.52,
+        "wheelbase": 2.9,
+        "nameY": 2.65,
+        "exhaustY": null
+      }
+    },
+    {
+      "id": "seal",
+      "wireName": "seal",
+      "wireIndex": 1,
+      "sortOrder": 3,
+      "name": "比亚迪海豹",
+      "brand": "比亚迪 · 海洋网",
+      "tagline": "最矮最宽溜背轿跑，极速和加速都拉满",
+      "wheel": "旋风涡纹",
+      "wheelPattern": "swirl",
+      "colors": [
+        {
+          "name": "亚特兰蒂斯灰",
+          "hex": "#8a97a5"
+        },
+        {
+          "name": "极光白",
+          "hex": "#eef2f4"
+        },
+        {
+          "name": "活力蓝",
+          "hex": "#2c7be8"
+        },
+        {
+          "name": "熔岩红",
+          "hex": "#d63a2e"
+        }
+      ],
+      "perf": {
+        "top": 9,
+        "accel": 9,
+        "handling": 7
+      },
+      "length": 4.05,
+      "glb": null,
+      "body": {
+        "convertible": false,
+        "suv": false,
+        "hatchback": false,
+        "trimKit": "seal"
+      },
+      "shape": {
+        "length": 4.05,
+        "width": 1.96,
+        "clearance": 0.2,
+        "bodyTop": 0.86,
+        "hoodY": 0.82,
+        "noseDrop": 0.3,
+        "cabinFront": 0.68,
+        "cabinRear": -1.35,
+        "roofY": 1.36,
+        "rearGlass": 0.95,
+        "roofRails": false,
+        "offroad": false,
+        "pickup": false,
+        "wheelR": 0.44,
+        "wheelbase": 2.62,
+        "nameY": 2.15,
+        "exhaustY": null
+      }
+    },
+    {
+      "id": "han",
+      "wireName": "han",
+      "wireIndex": 2,
+      "sortOrder": 4,
+      "name": "比亚迪汉",
+      "brand": "比亚迪 · 王朝网",
+      "tagline": "最长三厢旗舰敞篷版，龙颜贯穿尾灯",
+      "wheel": "太极",
+      "wheelPattern": "taiji",
+      "colors": [
+        {
+          "name": "时光灰",
+          "hex": "#6e7681"
+        },
+        {
+          "name": "雪域白",
+          "hex": "#f4f6f8"
+        },
+        {
+          "name": "赤帝红",
+          "hex": "#a8232a"
+        },
+        {
+          "name": "极光蓝",
+          "hex": "#35507a"
+        }
+      ],
+      "perf": {
+        "top": 8,
+        "accel": 7,
+        "handling": 6
+      },
+      "length": 4.3,
+      "glb": null,
+      "body": {
+        "convertible": true,
+        "suv": false,
+        "hatchback": false,
+        "trimKit": "han"
+      },
+      "shape": {
+        "length": 4.3,
+        "width": 1.86,
+        "clearance": 0.2,
+        "bodyTop": 0.9,
+        "hoodY": 0.88,
+        "noseDrop": 0.14,
+        "cabinFront": 0.95,
+        "cabinRear": -1.15,
+        "roofY": 1.46,
+        "rearGlass": 0.42,
+        "roofRails": false,
+        "offroad": false,
+        "pickup": false,
+        "wheelR": 0.43,
+        "wheelbase": 2.85,
+        "nameY": 2.3,
+        "exhaustY": null
+      }
+    },
+    {
+      "id": "qinplus",
+      "wireName": "qin",
+      "wireIndex": 3,
+      "sortOrder": 5,
+      "name": "比亚迪秦PLUS",
+      "brand": "比亚迪 · 王朝网",
+      "tagline": "最短最窄紧凑敞篷版，大格栅好停车",
+      "wheel": "轮回眼",
+      "wheelPattern": "rinnegan",
+      "colors": [
+        {
+          "name": "雪域白",
+          "hex": "#f4f6f8"
+        },
+        {
+          "name": "时光灰",
+          "hex": "#7a828c"
+        },
+        {
+          "name": "曜石黑",
+          "hex": "#23262b"
+        },
+        {
+          "name": "冰川蓝",
+          "hex": "#7fb8d8"
+        }
+      ],
+      "perf": {
+        "top": 6,
+        "accel": 6,
+        "handling": 7
+      },
+      "length": 3.72,
+      "glb": null,
+      "body": {
+        "convertible": true,
+        "suv": false,
+        "hatchback": false,
+        "trimKit": "qinplus"
+      },
+      "shape": {
+        "length": 3.72,
+        "width": 1.68,
+        "clearance": 0.21,
+        "bodyTop": 0.88,
+        "hoodY": 0.82,
+        "noseDrop": 0.18,
+        "cabinFront": 0.85,
+        "cabinRear": -0.92,
+        "roofY": 1.47,
+        "rearGlass": 0.38,
+        "roofRails": false,
+        "offroad": false,
+        "pickup": false,
+        "wheelR": 0.39,
+        "wheelbase": 2.42,
+        "nameY": 2.3,
+        "exhaustY": null
+      }
+    },
+    {
+      "id": "songplus",
+      "wireName": "song",
+      "wireIndex": 4,
+      "sortOrder": 6,
+      "name": "比亚迪宋PLUS",
+      "brand": "比亚迪 · 王朝网",
+      "tagline": "中型 SUV 高坐姿，视野好，过弯要收着点",
+      "wheel": "蜂窝",
+      "wheelPattern": "honeycomb",
+      "colors": [
+        {
+          "name": "苍烟色",
+          "hex": "#7d8b84"
+        },
+        {
+          "name": "雪域白",
+          "hex": "#f4f6f8"
+        },
+        {
+          "name": "时光灰",
+          "hex": "#6e7681"
+        },
+        {
+          "name": "远山青",
+          "hex": "#3e6b6b"
+        }
+      ],
+      "perf": {
+        "top": 7,
+        "accel": 6,
+        "handling": 6
+      },
+      "length": 3.92,
+      "glb": null,
+      "body": {
+        "convertible": false,
+        "suv": true,
+        "hatchback": false,
+        "trimKit": "songplus"
+      },
+      "shape": {
+        "length": 3.94,
+        "width": 1.88,
+        "clearance": 0.26,
+        "bodyTop": 1.05,
+        "hoodY": 1.01,
+        "noseDrop": 0.13,
+        "cabinFront": 0.95,
+        "cabinRear": -1.58,
+        "roofY": 1.63,
+        "rearGlass": 0.18,
+        "roofRails": true,
+        "offroad": false,
+        "pickup": false,
+        "wheelR": 0.46,
+        "wheelbase": 2.55,
+        "nameY": 2.45,
+        "exhaustY": null
+      }
+    },
+    {
+      "id": "yuanplus",
+      "wireName": "yuan",
+      "wireIndex": 5,
+      "sortOrder": 7,
+      "name": "比亚迪元PLUS",
+      "brand": "比亚迪 · 王朝网",
+      "tagline": "紧凑 SUV，起步窜，城市穿梭一把好手",
+      "wheel": "刀锋",
+      "wheelPattern": "blade",
+      "colors": [
+        {
+          "name": "攀岩灰",
+          "hex": "#8b9096"
+        },
+        {
+          "name": "滑雪白",
+          "hex": "#f4f6f8"
+        },
+        {
+          "name": "冲浪蓝",
+          "hex": "#3c8fd8"
+        },
+        {
+          "name": "探索绿",
+          "hex": "#4a9e6b"
+        }
+      ],
+      "perf": {
+        "top": 7,
+        "accel": 8,
+        "handling": 7
+      },
+      "length": 3.65,
+      "glb": null,
+      "body": {
+        "convertible": false,
+        "suv": true,
+        "hatchback": false,
+        "trimKit": "yuanplus"
+      },
+      "shape": {
+        "length": 3.65,
+        "width": 1.8,
+        "clearance": 0.24,
+        "bodyTop": 1,
+        "hoodY": 0.96,
+        "noseDrop": 0.14,
+        "cabinFront": 0.9,
+        "cabinRear": -1.38,
+        "roofY": 1.55,
+        "rearGlass": 0.3,
+        "roofRails": true,
+        "offroad": false,
+        "pickup": false,
+        "wheelR": 0.44,
+        "wheelbase": 2.35,
+        "nameY": 2.38,
+        "exhaustY": null
+      }
+    },
+    {
+      "id": "seagull",
+      "wireName": "seagull",
+      "wireIndex": 6,
+      "sortOrder": 8,
+      "name": "比亚迪海鸥",
+      "brand": "比亚迪 · 海洋网",
+      "tagline": "小型两厢短小精悍，极速不高但钻缝无敌",
+      "wheel": "雪花",
+      "wheelPattern": "snowflake",
+      "colors": [
+        {
+          "name": "萌芽绿",
+          "hex": "#9ede6a"
+        },
+        {
+          "name": "暖阳白",
+          "hex": "#f7f3e8"
+        },
+        {
+          "name": "极夜黑",
+          "hex": "#23262b"
+        },
+        {
+          "name": "桃桃粉",
+          "hex": "#f2a7bb"
+        }
+      ],
+      "perf": {
+        "top": 5,
+        "accel": 7,
+        "handling": 9
+      },
+      "length": 3.1,
+      "glb": null,
+      "body": {
+        "convertible": false,
+        "suv": false,
+        "hatchback": true,
+        "trimKit": "seagull"
+      },
+      "shape": {
+        "length": 3.1,
+        "width": 1.66,
+        "clearance": 0.2,
+        "bodyTop": 0.9,
+        "hoodY": 0.84,
+        "noseDrop": 0.18,
+        "cabinFront": 0.7,
+        "cabinRear": -1.18,
+        "roofY": 1.46,
+        "rearGlass": 0.22,
+        "roofRails": false,
+        "offroad": false,
+        "pickup": false,
+        "wheelR": 0.39,
+        "wheelbase": 2,
+        "nameY": 2.3,
+        "exhaustY": null
+      }
+    },
+    {
+      "id": "yangwangu9",
+      "wireName": "yangwangu9",
+      "wireIndex": 8,
+      "sortOrder": 9,
+      "name": "仰望U9",
+      "brand": "仰望 · 纯电超跑",
+      "tagline": "四电机敞篷超跑，蝴蝶门加大尾翼，极速天花板",
+      "wheel": "写轮眼",
+      "wheelPattern": "sharingan",
+      "colors": [
+        {
+          "name": "曜石红",
+          "hex": "#c8102e"
+        },
+        {
+          "name": "星云银",
+          "hex": "#c7ccd1"
+        },
+        {
+          "name": "极夜黑",
+          "hex": "#1b1e24"
+        },
+        {
+          "name": "竞速黄",
+          "hex": "#f5c518"
+        }
+      ],
+      "perf": {
+        "top": 10,
+        "accel": 10,
+        "handling": 8
+      },
+      "length": 4.2,
+      "glb": null,
+      "body": {
+        "convertible": true,
+        "suv": false,
+        "hatchback": false,
+        "trimKit": "yangwangu9"
+      },
+      "shape": {
+        "length": 4.2,
+        "width": 2.02,
+        "clearance": 0.16,
+        "bodyTop": 0.82,
+        "hoodY": 0.78,
+        "noseDrop": 0.28,
+        "cabinFront": 0.72,
+        "cabinRear": -1.05,
+        "roofY": 1.26,
+        "rearGlass": 0.72,
+        "roofRails": false,
+        "offroad": false,
+        "pickup": false,
+        "wheelR": 0.45,
+        "wheelbase": 2.78,
+        "nameY": 2.2,
+        "exhaustY": null
+      }
+    }
+  ]
+}
