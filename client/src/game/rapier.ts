@@ -647,6 +647,16 @@ export class RapierPhysics {
     };
   }
 
+  /** Drop a departed remote car's kinematic body. Without this every
+      leave/reconnect (new player id each time) left an enabled ghost
+      body at the car's last spot, accumulating for the whole session. */
+  removeOther(id: string): void {
+    const other = this.others.get(id);
+    if (!other) return;
+    this.others.delete(id);
+    this.world.removeRigidBody(other.body);
+  }
+
   dispose(): void {
     this.world.free();
   }

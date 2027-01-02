@@ -1054,6 +1054,7 @@ export class Game {
           this.scene.remove(car.visual.group);
           car.visual.dispose();
         }
+        this.rapier?.removeOther(id);
         this.remotes.delete(id);
         this.cb.onToast(`${car.state.nickname} 离开了房间`);
       }
@@ -1639,7 +1640,9 @@ export class Game {
       const wz = this.z + -1.35 * sinH + lz * cosH;
       const last = this.markLast[i];
       if (last && Math.hypot(wx - last.x, wz - last.z) >= 0.55) {
-        this.marks.addSegment(last.x, last.z, wx, wz, groundY + 0.035, now);
+        // Road ribbon sits at +0.02, cream edge lines at +0.035 —
+        // marks at +0.05 clear both without visibly floating.
+        this.marks.addSegment(last.x, last.z, wx, wz, groundY + 0.05, now);
         this.markLast[i] = { x: wx, z: wz };
       } else if (!last) {
         this.markLast[i] = { x: wx, z: wz };

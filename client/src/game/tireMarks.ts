@@ -9,8 +9,8 @@ import * as THREE from "three";
 
 const MAX_SEGMENTS = 1000;
 const LIFE_MS = 7000;
-const WIDTH = 0.3;
-const START_ALPHA = 0.62;
+const WIDTH = 0.36;
+const START_ALPHA = 0.72;
 
 interface MarkSegment {
   ax: number;
@@ -26,6 +26,11 @@ export class TireMarks {
     vertexColors: true,
     transparent: true,
     depthWrite: false,
+    // DoubleSide as belt-and-braces: the ribbon lies flat on the road
+    // and is only ever seen from above, but a winding slip here once
+    // culled every mark (front faces pointed down). One draw call,
+    // so the extra fragments cost nothing.
+    side: THREE.DoubleSide,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
@@ -45,7 +50,11 @@ export class TireMarks {
     const index = new Uint32Array(MAX_SEGMENTS * 6);
     for (let s = 0; s < MAX_SEGMENTS; s++) {
       const v = s * 4;
-      index.set([v, v + 1, v + 2, v + 2, v + 1, v + 3], s * 6);
+      // Winding must face UP (+Y): verts are [a+n, a-n, b+n, b-n]
+      // with n the left normal of a→b, so (0,2,1)/(2,3,1) is CCW
+      // seen from above. The reverse order faces down and the whole
+      // trail is backface-culled — marks laid but never visible.
+      index.set([v, v + 2, v + 1, v + 2, v + 3, v + 1], s * 6);
       this.segments.push({ ax: 0, az: 0, bx: 0, bz: 0, birth: -Infinity });
     }
     this.geometry.setIndex(new THREE.BufferAttribute(index, 1));

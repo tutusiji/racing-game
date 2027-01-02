@@ -1,7 +1,16 @@
 // 多人互动赛车游戏 — HUD, room join panel, touch controls and the
 // WebSocket room sync (client/src/game/net.ts) around the game engine.
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Component,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useSpaceViewer } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
@@ -158,6 +167,48 @@ function save(key: string, value: string): void {
     localStorage.setItem(key, value);
   } catch {
     // storage unavailable; identity just won't persist
+  }
+}
+
+/** Overlay error boundary: a render throw in HUD/panels (finish
+    standings, lobby rows…) must not unmount the whole app — that
+    disposed the game, closed the socket and ejected the player from
+    the room mid-race. The canvas and net connection live outside
+    this boundary and keep running; the fallback offers a retry that
+    re-renders the overlays in place. */
+class OverlayBoundary extends Component<
+  { children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true };
+  }
+
+  componentDidCatch(err: unknown): void {
+    console.error("overlay render failed", err);
+  }
+
+  render(): ReactNode {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="absolute inset-x-0 bottom-0 z-50 flex justify-center p-3 pb-safe-offset-24">
+        <div className="race-sheet race-panel-in w-full max-w-[20rem] rounded-[1.2rem] p-4 text-center">
+          <p className="text-[15px] font-black">界面出了点问题</p>
+          <p className="mt-1 text-[12px] font-semibold text-white/55">
+            比赛和房间连接还在，点下面恢复界面，不用刷新页面。
+          </p>
+          <button
+            type="button"
+            className="race-primary race-btn mt-3 min-h-11 w-full rounded-xl px-3 py-2 text-[15px] font-black text-white"
+            onClick={() => this.setState({ failed: false })}
+          >
+            恢复界面
+          </button>
+        </div>
+      </div>
+    );
   }
 }
 
@@ -596,6 +647,14 @@ export function App() {
   // Position-sync channel: WebTransport datagrams when available,
   // WebSocket fallback otherwise. Shown in the HUD status panel.
   const [netChannel, setNetChannel] = useState<NetChannel>("ws");
+  // Play mode: local (default — solo race / free practice, never
+  // connects to the sync server, zero bandwidth) vs online (explicit
+  // 开房间/加入房间）. Not persisted: every load defaults to local so
+  // merely opening the game never touches the server.
+  const [mode, setMode] = useState<"local" | "online">("local");
+  // Position sync actually running (online room with >1 player),
+  // reported by RaceNet's bandwidth gate.
+  const [syncActive, setSyncActive] = useState(false);
   const [isTouch] = useState(detectTouch);
   // Auto-throttle is mobile-only, default ON there: no throttle button
   // to hold, right thumb steers, left thumb owns nitro/brake; brake
@@ -614,6 +673,13 @@ export function App() {
   identityRef.current = { nickname, roomCode, color, carId };
   const stepRef = useRef(step);
   stepRef.current = step;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const readyRef = useRef(ready);
+  readyRef.current = ready;
+  /** True after the first welcome of this page session: a later one
+      is a reconnect (new server id, same room seat to restore). */
+  const welcomedRef = useRef(false);
   const panelRef = useRef(panel);
   panelRef.current = panel;
   const lobbySigRef = useRef("");
@@ -718,28 +784,54 @@ export function App() {
 
   // Room sync: snapshot in at 60Hz, own state out at 60Hz over
   // WebTransport datagrams (50Hz on the WebSocket fallback; the exact
-  // cadence is scheduled inside RaceNet).
+  // cadence is scheduled inside RaceNet). All of it only while the
+  // room holds more than one player — RaceNet's bandwidth gate keeps
+  // a solo lobby silent, and local mode never connects at all.
   useEffect(() => {
     const net = new RaceNet({
       onWelcome: (id, _serverColor, _room, players, receivedAt, map) => {
         // Player-chosen car color wins; it rides along in every state
         // report, and remote cars are painted from the snapshot color.
+        const reconnected = welcomedRef.current;
+        welcomedRef.current = true;
         setSelfId(id);
         selfIdRef.current = id;
-        // Map picked in the map panel before joining: if we turn out
-        // to be the host (earliest in the room), keep it and sync it
-        // to the room via {t:'map'}; otherwise the room's map wins
-        // and non-hosts only ever see it read-only.
-        const sorted = sortRoster(players);
-        const amHost = sorted.length === 0 || sorted[0]!.id === id;
-        if (amHost && mapIdRef.current !== map) {
-          gameRef.current?.setMap(mapIdRef.current);
-          net.sendMap(mapIdRef.current);
+        if (stepRef.current === "race") {
+          // Mid-race reconnect: the race state (map, lap, progress)
+          // is local and must survive untouched. The server welcome
+          // carries no map; adopting anything here rebuilt the world
+          // under the moving car. Just re-seat and keep driving.
+          if (reconnected) showToast("已重新连上房间，继续比赛");
+        } else if (map) {
+          // Map picked in the map panel before joining: if we turn out
+          // to be the host (earliest in the room), keep it and sync it
+          // to the room via {t:'map'}; otherwise the room's map wins
+          // and non-hosts only ever see it read-only.
+          const sorted = sortRoster(players);
+          const amHost = sorted.length === 0 || sorted[0]!.id === id;
+          if (amHost && mapIdRef.current !== map) {
+            gameRef.current?.setMap(mapIdRef.current);
+            net.sendMap(mapIdRef.current);
+          } else {
+            mapIdRef.current = map;
+            setMapId(map);
+            save("race-map", map);
+            gameRef.current?.setMap(map);
+          }
         } else {
-          mapIdRef.current = map;
-          setMapId(map);
-          save("race-map", map);
-          gameRef.current?.setMap(map);
+          // Server sent no map (current Go server): keep the local
+          // pick. If we are host, publish it so late joiners align;
+          // the start broadcast carries the map to everyone anyway.
+          const sorted = sortRoster(players);
+          const amHost = sorted.length === 0 || sorted[0]!.id === id;
+          if (amHost) net.sendMap(mapIdRef.current);
+          if (reconnected) showToast("已重新连上房间");
+        }
+        // Ready state lives on the server per connection; a reconnect
+        // is a fresh connection, so re-assert it or the lobby waits
+        // on a player who already readied.
+        if (readyRef.current && stepRef.current === "lobby") {
+          net.sendReady(true);
         }
         syncLobbyPlayers(players);
         gameRef.current?.applyRemotePlayers(players.map(toRemote), id, receivedAt);
@@ -762,7 +854,15 @@ export function App() {
         ]);
       },
       onLeave: (id) => {
-        syncLobbyPlayers(lobbyPlayersRef.current.filter((pl) => pl.id !== id));
+        const remaining = lobbyPlayersRef.current.filter((pl) => pl.id !== id);
+        syncLobbyPlayers(remaining);
+        // Remove their car now: if the room drops to one player the
+        // sync gate closes and no further snapshot would clear it.
+        gameRef.current?.applyRemotePlayers(
+          remaining.map(toRemote),
+          net.selfId,
+          performance.now(),
+        );
       },
       onReady: (id, isReady) => {
         syncLobbyPlayers(
@@ -772,6 +872,10 @@ export function App() {
         );
       },
       onMap: (_id, map) => {
+        // Never rebuild the world under a running race: a map event
+        // arriving mid-race (host reconnect re-publishing, replay) is
+        // recorded for the next race only via the start broadcast.
+        if (stepRef.current === "race") return;
         mapIdRef.current = map;
         setMapId(map);
         gameRef.current?.setMap(map);
@@ -779,11 +883,12 @@ export function App() {
       onStart: (_id, map) => {
         // Unified start: only the waiting lobby reacts, so a start in a
         // room you already left (or while free-driving) can't yank you.
-        if (stepRef.current === "lobby") beginRaceRef.current(map);
+        if (stepRef.current === "lobby") beginRaceRef.current(map ?? undefined);
       },
       onEmote: (id, emoji) => gameRef.current?.remoteEmote(id, emoji),
       onHorn: (id) => gameRef.current?.remoteHorn(id),
       onChannel: setNetChannel,
+      onSyncActive: setSyncActive,
       onStatus: (status, message) => {
         setNetStatus(status);
         if (status === "error") {
@@ -807,7 +912,7 @@ export function App() {
     let raf = 0;
     const sendOwnState = () => {
       const game = gameRef.current;
-      if (!game || !net.connected) return;
+      if (!game || !net.syncing) return;
       const f = game.syncFields();
       net.sendState({
         x: f.x,
@@ -828,18 +933,33 @@ export function App() {
     };
     loop();
     const heartbeat = window.setInterval(sendOwnState, 1000);
+    // Poke an immediate reconnect when the network returns or the tab
+    // becomes visible again — background timers are suspended on
+    // mobile, so the scheduled backoff may not fire for a long time.
+    const poke = () => net.pokeReconnect();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") poke();
+    };
+    window.addEventListener("online", poke);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelAnimationFrame(raf);
       window.clearInterval(heartbeat);
+      window.removeEventListener("online", poke);
+      document.removeEventListener("visibilitychange", onVisible);
       net.dispose();
       netRef.current = null;
     };
   }, [showToast, syncLobbyPlayers]);
 
-  /** Room panel -> join (or create) the room and wait in the lobby. */
+  /** Room panel -> join (or create) the room and wait in the lobby.
+      This is the one explicit action that connects to the sync
+      server; even then, state sync stays off until a second player
+      is in the room (RaceNet bandwidth gate). */
   const joinRoom = useCallback(() => {
     const next = roomInput.trim() || "public";
     const name = identityRef.current.nickname.trim() || "兔哥";
+    setMode("online");
     setRoomCode(next);
     selfIdRef.current = "";
     setReady(false);
@@ -856,7 +976,14 @@ export function App() {
   const exitToHome = useCallback(
     (openPanel: "garage" | "map" | "room" | null) => {
       window.clearTimeout(startFallbackRef.current);
+      welcomedRef.current = false;
       netRef.current?.disconnect();
+      // Leaving a room returns to the local default: fully offline
+      // until the player explicitly opens/joins a room again. (The
+      // room panel may reopen right away, but nothing connects
+      // until 开房间/加入房间 is pressed.)
+      setMode("local");
+      setSyncActive(false);
       selfIdRef.current = "";
       setReady(false);
       syncLobbyPlayers([]);
@@ -864,6 +991,8 @@ export function App() {
       gameRef.current?.setPaused(false);
       setPaused(false);
       setPracticeSummary(null);
+      // Drop remote cars so a following local race/practice is clean.
+      gameRef.current?.applyRemotePlayers([], "", performance.now());
       gameRef.current?.parkAtGrid();
       gameRef.current?.setPreview(true);
       setStep("home");
@@ -939,6 +1068,12 @@ export function App() {
   }, []);
   beginRaceRef.current = beginRace;
 
+  /** Local mode race: solo vs AI, no room, no connection at all. */
+  const startLocalRace = useCallback(() => {
+    setMode("local");
+    beginRace();
+  }, [beginRace]);
+
   /** Lobby start button (host only, enabled once everyone is ready —
       enforced by the button state). The server broadcasts start back
       to everyone (sender included); if that never arrives (offline /
@@ -984,9 +1119,14 @@ export function App() {
     netRef.current?.sendMap(map);
   }, []);
 
-  /** Finish panel -> back to the waiting lobby for the next race.
-      Ready resets: the next race needs a fresh all-ready. */
+  /** Finish/pause -> back to the waiting lobby for the next race.
+      Ready resets: the next race needs a fresh all-ready. In local
+      mode there is no lobby, so this exits to the main interface. */
   const backToLobby = useCallback(() => {
+    if (modeRef.current === "local") {
+      exitToHome(null);
+      return;
+    }
     setPaused(false);
     setPracticeSummary(null);
     gameRef.current?.setPaused(false);
@@ -996,17 +1136,14 @@ export function App() {
     gameRef.current?.setPreview(true);
     setStep("lobby");
     setPanel(null);
-  }, []);
+  }, [exitToHome]);
 
   const freeDrive = useCallback(() => {
-    // From home (room panel), join the room first so friends are
-    // visible; from the lobby / finish panel we are already connected.
-    if (stepRef.current === "home") {
-      const next = roomInput.trim() || "public";
-      const name = identityRef.current.nickname.trim() || "兔哥";
-      setRoomCode(next);
-      netRef.current?.connect(next, name);
-    }
+    // Free practice never connects: from home it is pure local play
+    // (zero bandwidth). From the lobby / finish panel the room
+    // connection the player already chose stays up, and the sync
+    // gate still keeps a solo room silent.
+    if (stepRef.current === "home") setMode("local");
     const game = gameRef.current;
     if (!game) return;
     game.ensureAudio();
@@ -1017,7 +1154,7 @@ export function App() {
     setPracticeSummary(null);
     setStep("race");
     setPanel(null);
-  }, [roomInput]);
+  }, []);
 
   const togglePause = useCallback(() => {
     if (stepRef.current !== "race") return;
@@ -1148,27 +1285,37 @@ export function App() {
   const phase = hud?.phase ?? "idle";
   const racing = phase === "racing" || phase === "countdown";
   const carIndex = Math.max(0, CARS.findIndex((c) => c.id === carId));
-  const roomLabel = roomCode === "public" ? "公共房间" : roomCode;
+  const roomLabel =
+    mode === "local" ? "本地单人" : roomCode === "public" ? "公共房间" : roomCode;
   const syncDelayLabel =
     hud?.syncDelayMs != null ? ` · 同步 ~${hud.syncDelayMs}ms` : "";
+  const playerCount = lobbyPlayers.length || hud?.humanCount || 1;
   const connectionLabel =
     netStatus === "connected"
-      ? `已连接 · ${lobbyPlayers.length || hud?.humanCount || 1} 人 · ${netChannel === "wt" ? "WT" : "WS"}${syncDelayLabel}`
+      ? syncActive
+        ? `已连接 · ${playerCount} 人 · ${netChannel === "wt" ? "WT" : "WS"} 同步中${syncDelayLabel}`
+        : `已连接 · ${playerCount} 人 · 等待加入 · 未同步`
       : netStatus === "connecting"
         ? "连接中…"
         : netStatus === "reconnecting"
           ? "断线重连中…"
           : netStatus === "error"
             ? netError || "连接被拒绝"
-            : step === "home"
-              ? "未连接 · 开房间后加入"
-              : "已断开";
+            : mode === "local"
+              ? "本地模式 · 未联网"
+              : step === "home"
+                ? "未连接 · 开房间后加入"
+                : "已断开";
   const connectionTone =
     netStatus === "connected"
-      ? "bg-emerald-400"
-      : netStatus === "error" || netStatus === "closed"
-        ? "bg-red-400"
-        : "bg-[#ffc93c]";
+      ? syncActive
+        ? "bg-emerald-400"
+        : "bg-[#ffc93c]"
+      : mode === "local" && netStatus === "closed"
+        ? "bg-[#45ddff]"
+        : netStatus === "error" || netStatus === "closed"
+          ? "bg-red-400"
+          : "bg-[#ffc93c]";
   const racers = hud?.racers ?? [];
   const visibleRacers =
     racers.length <= 8
@@ -1270,6 +1417,7 @@ export function App() {
   return (
     <div className="race-ui relative h-dvh-safe w-full overflow-hidden bg-[#bfe3f2] text-[#f7f3e8] select-none">
       <div ref={containerRef} className="absolute inset-0" />
+      <OverlayBoundary>
 
       {/* Top-left HUD column: garage title in the menu; while driving,
           buttons (desktop) / cockpit (lap, timing, speed, minimap) /
@@ -1288,7 +1436,7 @@ export function App() {
                     多人互动赛车
                   </p>
                   <p className="mt-0.5 truncate text-[11px] font-semibold text-white/58">
-                    选车 · 开房间 · 同房竞速 3 圈
+                    本地单人 · 联机同房竞速 3 圈
                   </p>
                 </div>
               </div>
@@ -1416,8 +1564,8 @@ export function App() {
                   )}
                 </span>
                 <span className="inline-flex shrink-0 items-center gap-1">
-                  <span className={`h-1.5 w-1.5 rounded-full ${connectionTone} ${netStatus === "connected" ? "race-pulse-dot" : ""}`} />
-                  {netStatus === "connected"
+                  <span className={`h-1.5 w-1.5 rounded-full ${connectionTone} ${syncActive ? "race-pulse-dot" : ""}`} />
+                  {netStatus === "connected" && syncActive
                     ? `已连接 · ${hud?.humanCount ?? 1} 人 · ${netChannel === "wt" ? "WT" : "WS"}${syncDelayLabel}`
                     : connectionLabel}
                 </span>
@@ -1667,7 +1815,7 @@ export function App() {
                         ? "输入房间码，和朋友进同一个房间"
                         : step === "lobby"
                           ? "等朋友进来，人齐了点开始"
-                          : "选车、选地图、开房间，随意先后"}
+                          : "默认本地运行不联网，联机时再开房间"}
                 </p>
                 <span className="mt-2 block sm:hidden">
                   <ConnectionBadge label={connectionLabel} tone={connectionTone} />
@@ -1760,7 +1908,10 @@ export function App() {
                       ? "race-seg-active"
                       : "text-white/55 hover:bg-white/[0.07] hover:text-white"
                   }`}
-                  onClick={() => setPanel(panel === "room" ? null : "room")}
+                  onClick={() => {
+                    setMode("online");
+                    setPanel(panel === "room" ? null : "room");
+                  }}
                 >
                   <Icon name="users" className="h-4.5 w-4.5 shrink-0" />
                   开房间
@@ -1770,7 +1921,47 @@ export function App() {
 
             {step === "home" && panel === null && (
               <div className="mt-4">
-                <div className="divide-y divide-white/[0.07] rounded-2xl border border-white/[0.08] bg-white/[0.04] px-3.5 text-[13px] font-bold">
+                {/* Play mode: local is the default and never connects;
+                    online only connects when a room is opened/joined,
+                    and sync itself waits for a second player. */}
+                <div className="race-seg flex items-center gap-1 rounded-2xl p-1" role="radiogroup" aria-label="运行模式">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={mode === "local"}
+                    aria-label="本地模式，单人运行不联网"
+                    className={`race-btn flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-[13px] font-black ${
+                      mode === "local"
+                        ? "race-seg-active"
+                        : "text-white/55 hover:bg-white/[0.07] hover:text-white"
+                    }`}
+                    onClick={() => setMode("local")}
+                  >
+                    <Icon name="gauge" className="h-4.5 w-4.5 shrink-0" />
+                    本地模式
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={mode === "online"}
+                    aria-label="联机模式，开房间或加入房间"
+                    className={`race-btn flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-[13px] font-black ${
+                      mode === "online"
+                        ? "race-seg-active"
+                        : "text-white/55 hover:bg-white/[0.07] hover:text-white"
+                    }`}
+                    onClick={() => setMode("online")}
+                  >
+                    <Icon name="users" className="h-4.5 w-4.5 shrink-0" />
+                    联机模式
+                  </button>
+                </div>
+                <p className="mt-2 text-center text-[11px] leading-relaxed font-semibold text-white/45">
+                  {mode === "local"
+                    ? "本地运行：单人比赛 / 自由练习，不连接服务器"
+                    : "联机运行：开房间等朋友，满 2 人才开启同步"}
+                </p>
+                <div className="mt-3 divide-y divide-white/[0.07] rounded-2xl border border-white/[0.08] bg-white/[0.04] px-3.5 text-[13px] font-bold">
                   <p className="flex items-center gap-2.5 py-2.5">
                     <span
                       className="h-4 w-4 shrink-0 rounded-full border-2 border-white/60"
@@ -1797,22 +1988,51 @@ export function App() {
                     <span className="min-w-0 flex-1 truncate">
                       {nickname.trim() || "兔哥"}
                       <span className="ml-1.5 font-semibold text-white/45">
-                        {roomInput.trim() ? `房间「${roomInput.trim()}」` : "公共房间"}
+                        {mode === "local"
+                          ? "本地单人"
+                          : roomInput.trim()
+                            ? `房间「${roomInput.trim()}」`
+                            : "公共房间"}
                       </span>
                     </span>
-                    <span className="shrink-0 text-[11px] font-semibold text-white/38">昵称 · 房间</span>
+                    <span className="shrink-0 text-[11px] font-semibold text-white/38">
+                      {mode === "local" ? "昵称 · 模式" : "昵称 · 房间"}
+                    </span>
                   </p>
                 </div>
-                <button
-                  type="button"
-                  className="race-primary race-btn mt-3 flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl px-3 py-2.5 text-[15px] font-black tracking-wide text-white"
-                  onClick={() => setPanel("room")}
-                >
-                  <Icon name="users" className="h-5 w-5" />
-                  开房间 / 加入房间
-                </button>
+                {mode === "local" ? (
+                  <div className="mt-3 flex gap-2">
+                    <button
+                      type="button"
+                      className="race-primary race-btn flex min-h-12 flex-1 items-center justify-center gap-2 rounded-2xl px-3 py-2.5 text-[15px] font-black tracking-wide text-white"
+                      onClick={startLocalRace}
+                    >
+                      <Icon name="flag" className="h-5 w-5" />
+                      开始比赛 · 单人 3 圈
+                    </button>
+                    <button
+                      type="button"
+                      className="race-glass-soft race-btn flex min-h-12 items-center justify-center gap-1.5 rounded-2xl px-3 py-2.5 text-[13px] font-black text-white/88 hover:border-[#45ddff]/42 hover:text-white"
+                      onClick={freeDrive}
+                    >
+                      <Icon name="gauge" className="h-5 w-5 text-[#45ddff]" />
+                      自由练习
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="race-primary race-btn mt-3 flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl px-3 py-2.5 text-[15px] font-black tracking-wide text-white"
+                    onClick={() => setPanel("room")}
+                  >
+                    <Icon name="users" className="h-5 w-5" />
+                    开房间 / 加入房间
+                  </button>
+                )}
                 <p className="mt-2.5 text-center text-[11px] leading-relaxed font-semibold text-white/40">
-                  开局后不能换车换图，回等待大厅才能换
+                  {mode === "local"
+                    ? "和 AI 同场竞速，全程本地运行"
+                    : "开局后不能换车换图，回等待大厅才能换"}
                 </p>
               </div>
             )}
@@ -2122,7 +2342,10 @@ export function App() {
                 <button
                   type="button"
                   className="race-glass-soft race-btn flex min-h-11 items-center justify-center gap-1 rounded-xl px-2.5 py-2 text-[13px] font-black text-white/88 hover:border-[#45ddff]/42 hover:text-white"
-                  onClick={() => setPanel("room")}
+                  onClick={() => {
+                    setMode("online");
+                    setPanel("room");
+                  }}
                 >
                   <Icon name="users" className="h-5 w-5 text-[#45ddff]" />
                   开房间
@@ -2232,7 +2455,7 @@ export function App() {
             </div>
 
             <p className="mt-1.5 text-[11px] leading-relaxed font-semibold text-white/48">
-                  和朋友输入同一个房间码就进同一个房间；留空进公共房间。加入后进入等待大厅，人齐了再开始；大厅里也能换车，不用退出房间。
+                  和朋友输入同一个房间码就进同一个房间；留空进公共房间。加入后进入等待大厅，房间满 2 人才开启同步，单人等待不发送同步数据；大厅里也能换车，不用退出房间。
                 </p>
 
                 <div className="mt-2 flex gap-1.5">
@@ -2304,8 +2527,8 @@ export function App() {
                     ? "还没连上房间，也可以单人先跑。"
                     : lobbyRoster.length <= 1
                       ? roomCode === "public"
-                        ? "等待其他玩家加入…点准备后一个人也能开始。"
-                        : `把房间码「${roomCode}」告诉朋友，输入同一个房间码就能进来。点准备后一个人也能开始。`
+                        ? "等待其他玩家加入…单人等待不发送同步数据，第二人加入后自动开启。点准备后一个人也能开始。"
+                        : `把房间码「${roomCode}」告诉朋友，输入同一个房间码就能进来。单人等待不发送同步数据，第二人加入后自动开启。点准备后一个人也能开始。`
                       : allReady
                         ? isHost
                           ? "全员已准备，房主可以开始比赛了！"
@@ -2437,7 +2660,7 @@ export function App() {
                 <button
                   type="button"
                   className="race-primary race-btn flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-[15px] font-black text-white"
-                  onClick={backToLobby}
+                  onClick={mode === "local" ? startLocalRace : backToLobby}
                 >
                   <Icon name="flag" className="h-5 w-5" />
                   再来一局
@@ -2479,7 +2702,9 @@ export function App() {
                 <p className="mt-1 text-[12px] font-semibold text-white/55">
                   {practice
                     ? "练习暂停中，计时已停"
-                    : "多人比赛只暂停你自己，其他玩家继续比赛"}
+                    : mode === "local"
+                      ? "本地比赛暂停中，计时已停"
+                      : "多人比赛只暂停你自己，其他玩家继续比赛"}
                 </p>
               </div>
               <div className="mt-3.5 flex flex-col gap-1.5">
@@ -2515,11 +2740,13 @@ export function App() {
                   onClick={backToLobby}
                 >
                   <Icon name="users" className="h-4.5 w-4.5 text-[#b8f135]" />
-                  退出到大厅
+                  {mode === "local" ? "退出到主界面" : "退出到大厅"}
                 </button>
               </div>
               <p className="mt-2.5 text-center text-[11px] font-semibold text-white/42">
-                开局后不能换车换图，退出到大厅后才能换 · 按 Esc / P 继续
+                {mode === "local"
+                  ? "开局后不能换车换图，退出后才能换 · 按 Esc / P 继续"
+                  : "开局后不能换车换图，退出到大厅后才能换 · 按 Esc / P 继续"}
               </p>
             </div>
           </div>
@@ -2585,7 +2812,7 @@ export function App() {
                   className="race-glass-soft race-btn min-h-11 rounded-xl px-2.5 py-2 text-[13px] font-black text-white/88"
                   onClick={backToLobby}
                 >
-                  回大厅
+                  {mode === "local" ? "回主界面" : "回大厅"}
                 </button>
                 <button
                   type="button"
@@ -2672,6 +2899,7 @@ export function App() {
           </div>
         </div>
       )}
+      </OverlayBoundary>
     </div>
   );
 }

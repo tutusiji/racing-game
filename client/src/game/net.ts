@@ -43,6 +43,16 @@
 //
 // WS drops reconnect with exponential backoff; an explicit error (room
 // full) stops reconnecting until the user picks another room.
+//
+// Bandwidth gate: position sync only runs while the room holds more
+// than one player. A solo player waiting in the lobby (or racing
+// alone) sends no state reports and never opens the WebTransport
+// channel — the idle WS carries only the reliable join/leave/ready/
+// map/start events, so waiting alone costs ~zero bandwidth on the
+// host server. The moment a second player joins, sync (WT upgrade +
+// state reports) switches on; when the room drops back to one, it
+// switches off again. Local/solo play never connects at all (the
+// caller simply never calls connect()).
 
 export interface NetPlayer {
   id: string;
@@ -62,7 +72,7 @@ export interface NetPlayer {
   ready: boolean;
 }
 
-import { resolveMapId, type MapId } from "./track";
+import type { MapId } from "./track";
 
 export type { MapId };
 export type NetStatus = "connecting" | "connected" | "reconnecting" | "error" | "closed";
@@ -72,19 +82,28 @@ export type NetChannel = "wt" | "ws";
 
 export interface NetCallbacks {
   /** receivedAt is the local performance.now() receipt time, used as the
-      timestamp for the remote-car interpolation buffer. */
-  onWelcome: (selfId: string, color: string, room: string, players: NetPlayer[], receivedAt: number, map: MapId) => void;
+      timestamp for the remote-car interpolation buffer. `map` is null
+      when the server did not send one (the Go server's welcome has no
+      map field): the caller must then keep its current map — treating
+      a missing map as "classic" rebuilt the world under a reconnecting
+      driver mid-race on mountain/obstacle, which read as a crash. */
+  onWelcome: (selfId: string, color: string, room: string, players: NetPlayer[], receivedAt: number, map: MapId | null) => void;
   onSnapshot: (players: NetPlayer[], receivedAt: number) => void;
   onJoin: (player: NetPlayer) => void;
   onLeave: (id: string) => void;
   onReady: (id: string, ready: boolean) => void;
   onMap: (id: string, map: MapId) => void;
-  onStart: (id: string, map: MapId) => void;
+  /** map null when the start broadcast carried no valid map: keep the
+      locally known room map instead of forcing classic. */
+  onStart: (id: string, map: MapId | null) => void;
   onEmote: (id: string, emoji: string) => void;
   onHorn: (id: string) => void;
   onStatus: (status: NetStatus, message?: string) => void;
   /** Fired when position sync switches between WebTransport and WS. */
   onChannel?: (channel: NetChannel) => void;
+  /** Fired when the bandwidth gate opens/closes: position sync runs
+      only while the room holds more than one player. */
+  onSyncActive?: (active: boolean) => void;
 }
 
 export interface StateFields {
@@ -178,6 +197,9 @@ export class RaceNet {
       the interval each send holds the exact average rate. */
   private nextStateAt = 0;
   private disposed = false;
+  /** Bandwidth gate: true only while the room holds >1 player.
+      sendState is a no-op and WT stays closed while this is false. */
+  private syncActive = false;
   /** Roster by id from WS welcome/join/leave/snapshot; supplies the
       nicknames the binary WT snapshot does not carry. */
   private roster = new Map<string, NetPlayer>();
@@ -198,6 +220,12 @@ export class RaceNet {
   /** When the current WT session came up; a session that dies within
       seconds counts toward the failure cap instead of resetting it. */
   private wtUpSince = 0;
+  /** Last WT snapshot receipt. The server stops sending datagram
+      snapshots when it has not heard from us for 5s and falls back to
+      WS snapshots — which this client ignores while channel is "wt".
+      Without a watchdog that state freezes every remote car forever;
+      sendState() checks this and forces the WS fallback. */
+  private wtLastSnapshotAt = 0;
 
   constructor(cb: NetCallbacks) {
     this.cb = cb;
@@ -245,8 +273,40 @@ export class RaceNet {
     return this.ws?.readyState === WebSocket.OPEN;
   }
 
+  /** True while position sync is actually running (room has >1
+      player). The caller skips building state fields while false, so
+      a solo room costs no per-frame work and no packets. */
+  get syncing(): boolean {
+    return this.syncActive;
+  }
+
+  /** Network is back / tab visible again: if a reconnect is pending,
+      run it now instead of waiting out the backoff (mobile browsers
+      suspend timers in the background, so the scheduled retry may be
+      far in the future when the player returns). */
+  pokeReconnect(): void {
+    if (this.disposed || this.intentionalClose || this.stopReconnect) return;
+    if (this.ws && this.ws.readyState <= WebSocket.OPEN) return;
+    window.clearTimeout(this.reconnectTimer);
+    this.open();
+  }
+
   sendState(fields: StateFields): void {
+    // Bandwidth gate: alone in the room there is nobody to sync
+    // with, so no state packets leave at all.
+    if (!this.syncActive) return;
     const now = performance.now();
+    // WT watchdog: datagrams silently stopped (NAT rebinding, server
+    // WT session expired) but the session object never closed. Fall
+    // back to WS so remote cars keep moving; WT retry is scheduled
+    // by onWtClosed as usual.
+    if (
+      this.channel === "wt" &&
+      now - this.wtUpSince > 3000 &&
+      now - this.wtLastSnapshotAt > 2500
+    ) {
+      this.onWtClosed(this.wtGen);
+    }
     if (now < this.nextStateAt) return;
     const viaWt = this.channel === "wt" && this.wtWriter;
     if (!viaWt && !this.connected) return;
@@ -304,7 +364,34 @@ export class RaceNet {
     this.cb.onChannel?.(channel);
   }
 
+  private setSyncActive(active: boolean): void {
+    if (this.syncActive === active) return;
+    this.syncActive = active;
+    if (!this.disposed) this.cb.onSyncActive?.(active);
+  }
+
+  /** Re-evaluate the bandwidth gate from the roster. Opens (WT
+      upgrade + state reports) when a second player is present,
+      closes (WT torn down, state reports stop) when the room is
+      back to one. Only transitions act, so calling this on every
+      snapshot is free and never bypasses the WT retry backoff. */
+  private updateSyncGate(): void {
+    const count =
+      this.roster.size + (this.selfId && !this.roster.has(this.selfId) ? 1 : 0);
+    const active =
+      !!this.selfId && this.ws?.readyState === WebSocket.OPEN && count > 1;
+    if (active === this.syncActive) return;
+    this.setSyncActive(active);
+    if (active) {
+      this.nextStateAt = 0; // report immediately, don't wait a cadence
+      void this.startWt();
+    } else {
+      this.teardownWt();
+    }
+  }
+
   private teardownSocket(): void {
+    this.setSyncActive(false);
     this.teardownWt();
     this.roster.clear();
     if (this.ws) {
@@ -342,79 +429,13 @@ export class RaceNet {
       } catch {
         return;
       }
-      switch (msg.t) {
-        case "welcome": {
-          this.selfId = String(msg.id ?? "");
-          this.attempts = 0;
-          const players = asPlayers(msg.players);
-          this.roster = new Map(players.map((p) => [p.id, p]));
-          this.cb.onStatus("connected");
-          this.cb.onWelcome(
-            this.selfId,
-            String(msg.color ?? "#e8452c"),
-            String(msg.room ?? this.room),
-            players,
-            performance.now(),
-            resolveMapId(msg.map),
-          );
-          // WS session established: try to upgrade position sync to
-          // WebTransport datagrams. Failure just stays on WS.
-          void this.startWt();
-          break;
-        }
-        case "snapshot": {
-          const players = asPlayers(msg.players);
-          for (const p of players) this.roster.set(p.id, p);
-          // While WT carries positions, a WS snapshot would double-feed
-          // the interpolation buffer; roster names above still refresh.
-          if (this.channel !== "wt") {
-            this.cb.onSnapshot(players, performance.now());
-          }
-          break;
-        }
-        case "join": {
-          const [player] = asPlayers([msg.player]);
-          if (player) {
-            this.roster.set(player.id, player);
-            this.cb.onJoin(player);
-          }
-          break;
-        }
-        case "leave": {
-          const id = String(msg.id ?? "");
-          this.roster.delete(id);
-          this.cb.onLeave(id);
-          break;
-        }
-        case "ready": {
-          const id = String(msg.id ?? "");
-          const ready = msg.ready === true;
-          const known = this.roster.get(id);
-          if (known) known.ready = ready;
-          this.cb.onReady(id, ready);
-          break;
-        }
-        case "map":
-          this.cb.onMap(String(msg.id ?? ""), resolveMapId(msg.map));
-          break;
-        case "start":
-          this.cb.onStart(String(msg.id ?? ""), resolveMapId(msg.map));
-          break;
-        case "emote":
-          this.cb.onEmote(String(msg.id ?? ""), String(msg.e ?? ""));
-          break;
-        case "horn":
-          this.cb.onHorn(String(msg.id ?? ""));
-          break;
-        case "error": {
-          // e.g. room full: surface it and do not hammer reconnects.
-          this.stopReconnect = true;
-          this.teardownWt();
-          this.cb.onStatus("error", String(msg.message ?? "连接被拒绝"));
-          break;
-        }
-        default:
-          break;
+      // One bad message or a throwing UI callback must never take the
+      // sync layer down with it — at 60Hz snapshots, an uncaught throw
+      // here repeats every frame and the player reads it as a crash.
+      try {
+        this.dispatch(msg);
+      } catch (err) {
+        console.error("net message handling failed", msg.t, err);
       }
     };
     ws.onclose = () => {
@@ -433,6 +454,95 @@ export class RaceNet {
     };
   }
 
+  private dispatch(msg: Record<string, unknown>): void {
+    switch (msg.t) {
+      case "welcome": {
+        this.selfId = String(msg.id ?? "");
+        this.attempts = 0;
+        const players = asPlayers(msg.players);
+        this.roster = new Map(players.map((p) => [p.id, p]));
+        this.cb.onStatus("connected");
+        this.cb.onWelcome(
+          this.selfId,
+          String(msg.color ?? "#e8452c"),
+          String(msg.room ?? this.room),
+          players,
+          performance.now(),
+          validMapId(msg.map),
+        );
+        // WS session established. Position sync (WT upgrade + state
+        // reports) only starts if someone else is already here; a
+        // solo lobby stays silent until a second player joins.
+        this.updateSyncGate();
+        break;
+      }
+      case "snapshot": {
+        const players = asPlayers(msg.players);
+        for (const p of players) this.roster.set(p.id, p);
+        // A snapshot can reveal players the welcome list missed
+        // (e.g. it excluded self); re-check the gate.
+        this.updateSyncGate();
+        // While WT carries positions, a WS snapshot would double-feed
+        // the interpolation buffer; roster names above still refresh.
+        if (this.channel !== "wt") {
+          this.cb.onSnapshot(players, performance.now());
+        }
+        break;
+      }
+      case "join": {
+        const [player] = asPlayers([msg.player]);
+        if (player) {
+          this.roster.set(player.id, player);
+          this.cb.onJoin(player);
+          // Second player arrived: sync switches on.
+          this.updateSyncGate();
+        }
+        break;
+      }
+      case "leave": {
+        const id = String(msg.id ?? "");
+        this.roster.delete(id);
+        this.cb.onLeave(id);
+        // Back to one player: sync switches off again.
+        this.updateSyncGate();
+        break;
+      }
+      case "ready": {
+        const id = String(msg.id ?? "");
+        const ready = msg.ready === true;
+        const known = this.roster.get(id);
+        if (known) known.ready = ready;
+        this.cb.onReady(id, ready);
+        break;
+      }
+      case "map": {
+        const map = validMapId(msg.map);
+        if (map) this.cb.onMap(String(msg.id ?? ""), map);
+        break;
+      }
+      case "start":
+        this.cb.onStart(String(msg.id ?? ""), validMapId(msg.map));
+        break;
+      case "emote":
+        this.cb.onEmote(String(msg.id ?? ""), String(msg.e ?? ""));
+        break;
+      case "horn":
+        this.cb.onHorn(String(msg.id ?? ""));
+        break;
+      case "error": {
+        // e.g. room full: surface it and do not hammer reconnects.
+        this.stopReconnect = true;
+        this.setSyncActive(false);
+        this.teardownWt();
+        this.cb.onStatus("error", String(msg.message ?? "连接被拒绝"));
+        break;
+      }
+      default:
+        break;
+
+    }
+  }
+
   private scheduleReconnect(): void {
     if (this.disposed || this.intentionalClose || this.stopReconnect) return;
     this.attempts++;
@@ -446,7 +556,8 @@ export class RaceNet {
 
   private async startWt(): Promise<void> {
     const Ctor = webTransportCtor();
-    if (!Ctor || this.disposed || this.intentionalClose || !this.selfId) return;
+    // No WT session while alone in the room (bandwidth gate).
+    if (!Ctor || this.disposed || this.intentionalClose || !this.selfId || !this.syncActive) return;
     if (this.wt) return;
     const gen = ++this.wtGen;
     const room = this.room;
@@ -492,6 +603,7 @@ export class RaceNet {
       this.wtSnapshotSeq = -1;
       this.wtPendingWrites = 0;
       this.wtUpSince = performance.now();
+      this.wtLastSnapshotAt = this.wtUpSince;
       this.setChannel("wt");
       void this.readWtLoop(gen, reader);
     } catch {
@@ -506,7 +618,14 @@ export class RaceNet {
         if (done || gen !== this.wtGen) return;
         if (!value || value.length < 7 || value[0] !== 0x02) continue;
         const players = this.parseSnapshot(value);
-        if (players) this.cb.onSnapshot(players, performance.now());
+        if (players) {
+          this.wtLastSnapshotAt = performance.now();
+          try {
+            this.cb.onSnapshot(players, this.wtLastSnapshotAt);
+          } catch (err) {
+            console.error("net snapshot handling failed", err);
+          }
+        }
       }
     } catch {
       this.onWtClosed(gen);
@@ -601,7 +720,9 @@ export class RaceNet {
     }
     this.teardownWt();
     if (this.disposed || this.intentionalClose || this.stopReconnect) return;
-    if (this.ws?.readyState === WebSocket.OPEN && this.selfId) {
+    // Only retry while sync is actually wanted (>1 player); a gate
+    // close tears WT down on purpose and must not schedule a retry.
+    if (this.syncActive && this.ws?.readyState === WebSocket.OPEN && this.selfId) {
       this.scheduleWtRetry(this.wtGen);
     }
   }
@@ -620,7 +741,7 @@ export class RaceNet {
       Math.random() * 1000;
     this.wtRetryTimer = window.setTimeout(() => {
       if (gen !== this.wtGen) return;
-      if (this.ws?.readyState === WebSocket.OPEN && this.selfId) {
+      if (this.syncActive && this.ws?.readyState === WebSocket.OPEN && this.selfId) {
         void this.startWt();
       }
     }, delay);
@@ -658,6 +779,14 @@ export class RaceNet {
       // already closed
     }
   }
+}
+
+/** A map id the server actually sent, or null. Unlike resolveMapId
+    this never invents "classic" for a missing field. */
+function validMapId(value: unknown): MapId | null {
+  return value === "classic" || value === "obstacle" || value === "mountain"
+    ? value
+    : null;
 }
 
 function asPlayers(value: unknown): NetPlayer[] {

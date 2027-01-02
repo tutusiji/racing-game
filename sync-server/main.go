@@ -358,7 +358,8 @@ func tickLoop() {
 		hub.mu.Unlock()
 
 		for name, players := range rooms {
-			if len(players) == 0 {
+			// 单人房间不广播 snapshot：联机大于 1 人才同步，避免占博客 3M 带宽
+			if len(players) < 2 {
 				continue
 			}
 			var bin []byte
